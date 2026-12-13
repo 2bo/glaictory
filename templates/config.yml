@@ -1,0 +1,48 @@
+# glaictory の設定。書かなかった項目は初期値になる。
+# 読めるのは YAML の一部だけ: マップ、`- 値` のリスト、`[a, b]`、文字列・数値・真偽値。
+
+labels:
+  design: glaictory
+  build: glaictory:build
+  build_only: glaictory:build-only
+  review: glaictory:review
+  review_only: glaictory:review-only
+
+# 工場を動かせる人。空なら、個人リポジトリの持ち主だけ (org のリポジトリでは必ず書く)
+allowed_actors: []
+
+review:
+  fix_human_prs: suggest # suggest: 人の PR には提案コメントだけ / push: ブランチに直接 push
+
+executor: actions
+
+models:
+  design: sonnet
+  build: sonnet
+  review: opus
+
+limits:
+  daily_jobs: 4
+  review_rounds: 3
+  waiting_for_you_max: 3
+
+auto_merge:
+  mode: observe # observe: 判定を記録するだけ / on: マージする / off: 判定もしない
+  sizes: [S]
+  max_lines: 200
+  max_files: 10
+  private_repos:
+    max_lines: 100
+    max_files: 5
+  observe_weeks: 4
+
+# ここに触れる PR は自動マージしない
+deny_paths:
+  - .github/**
+  - .glaictory/**
+  - "**/*.lock"
+  - "**/migrations/**"
+  - "**/.env*"
+
+# 自動マージの前に通っていなければならない CI のチェック名
+checks: []

@@ -1,0 +1,12 @@
+{
+  "name": "glaictory",
+  "private": true,
+  "type": "module",
+  "description": "GitHub のラベルで動く、Claude Code のソフトウェア工場",
+  "license": "MIT",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "glaictory": "node bin/glaictory.ts"
+  }
+}

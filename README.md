@@ -1,0 +1,88 @@
+# GlAIctory
+
+GitHub の issue / PR にラベルを付けると、Claude Code が設計・実装・レビューを進め、リスクの低い PR は自動でマージする。そのためのソフトウェア工場です。
+
+- 動かすのは GitHub Actions と Claude Code ([claude-code-action](https://github.com/anthropics/claude-code-action)) だけ。Claude は Pro プラン、GitHub は Free で回る範囲で作ります。
+- 各リポジトリには 20 行ほどの呼び出しワークフローだけを置き、中身はこのリポジトリの共通ワークフロー (`workflow_call`) を呼びます。
+- 状態はすべて GitHub のラベルと issue のコメントに置きます。
+
+読みは「グライクトリー」(GitHub + Claude + AI + factory)。
+
+## いまの状態: P0
+
+| 段階 | 中身 | 状態 |
+|---|---|---|
+| P0 | 共通ワークフローの骨組み、イベントの振り分け、`glaictory install` | **ここ** |
+| P1 | 設計: issue に設計カードと図を書き、人の承認を待つ | 未着手 |
+| P2 | 実装とレビュー (レビューだけの入口から始める) | 未着手 |
+| P3 | リスク判定と自動マージ (最初は記録だけ) | 未着手 |
+| P4 | 複数の org、Claude Duet / Routines との連携 | 未着手 |
+| P5 | レビュー内容の学習 | 未着手 |
+
+P0 では、ラベルやコマンドを受け付けたことを issue / PR にコメントするだけです。Claude はまだ呼びません。
+
+## 入口
+
+| 操作 | 入口 | すること (P1 以降) |
+|---|---|---|
+| issue に `glaictory` | design | 設計して人の確認を待つ |
+| issue に `glaictory:build` | build | 設計済みとして実装 → レビュー → 判定 |
+| issue に `glaictory:build-only` | build-only | 実装して PR を出すだけ。自動マージしない |
+| PR に `glaictory:review` | review | レビューし、工場の PR なら直す。人の PR には提案コメントだけ |
+| PR に `glaictory:review-only` | review-only | レビューコメントを書くだけ |
+| `/glaictory approve` (または `ok`) | approve | 設計を承認して実装へ |
+| 工場のブランチ (`glaictory/…`) の CI 完了 | judge | リスク判定 |
+| 毎日 09:07 JST | daily | 止まった仕事の見回り、学習 |
+
+動かせるのは `allowed_actors` の人だけです。空なら、個人リポジトリの持ち主だけが動かせます (org のリポジトリでは必ず書く)。bot の操作とフォークからのイベントでは動きません。
+
+## 入れ方
+
+```sh
+git clone git@github.com:2bo/glaictory.git && cd glaictory
+node bin/glaictory.ts install --repo owner/name --dry-run   # 何をするかだけ見る
+node bin/glaictory.ts install --repo owner/name             # ラベルを作り、PR を出す
+node bin/glaictory.ts doctor  --repo owner/name             # secret などの確認
+```
+
+`--repo` を省くと `~/.config/glaictory/targets.yml` を読みます。対象のリポジトリ名は手元にだけ置きます。
+
+```yaml
+repos:
+  - owner/app
+  - owner/api
+```
+
+`install` がすること:
+
+1. 工場のラベルを作る (あれば色と説明を更新)
+2. `.github/workflows/glaictory.yml` (呼び出し) と `.glaictory/config.yml` (設定、既にあれば触らない) を足す PR を出す
+3. secret の不足、org のリポジトリ、非公開リポジトリについて注意を出す
+
+### secret (P1 から要る)
+
+| 名前 | 中身 |
+|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude setup-token` で作る。Pro の使用量から引かれる。自分しか書き込めないリポジトリにだけ置く |
+| `GLAICTORY_APP_ID` / `GLAICTORY_APP_KEY` | PR を出す自作の GitHub App。`GITHUB_TOKEN` で出した PR では CI が動かないため |
+
+## 設定
+
+`.glaictory/config.yml`。書かなかった項目は初期値です。ひな形は [templates/config.yml](templates/config.yml)。設定は PR のブランチではなく、既定ブランチのものを読みます。
+
+## 安全のための決まり
+
+- Claude が動くジョブは書き込み権限を持たない。書き込みは別のジョブが、出力を確かめてから行う (P1 以降)
+- GitHub App には `workflows` の権限を渡さない。`.github/` と `.glaictory/` に触れる PR は自動マージしない
+- 呼び出し側は `pull_request_target` を使わない
+- 自動マージは最初の 4 週間は記録だけ (`auto_merge.mode: observe`)
+
+## 開発
+
+```sh
+npm test   # node:test。依存はない
+```
+
+## ライセンス
+
+MIT

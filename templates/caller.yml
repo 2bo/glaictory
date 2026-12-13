@@ -1,0 +1,44 @@
+# glaictory install が置く呼び出しワークフロー。中身は 2bo/glaictory の共通ワークフロー。
+# 手で書き換えてよいのは CI のワークフロー名 (workflow_run.workflows) くらい。
+name: glaictory
+
+on:
+  issues:
+    types: [labeled]
+  pull_request:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: [CI] # このリポジトリの CI の name に合わせる
+    types: [completed]
+  schedule:
+    - cron: "7 0 * * *" # 毎日 09:07 JST
+  workflow_dispatch:
+
+# 同じ issue / PR への操作は順番に処理する。別の issue どうしは並べて動く。
+concurrency:
+  group: glaictory-${{ github.event.issue.number || github.event.pull_request.number || github.event.workflow_run.head_branch || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  glaictory:
+    # 関係ないイベントでは共通ワークフローを呼ばない (Actions の分を使わない)
+    if: >-
+      (github.event_name == 'issues' && startsWith(github.event.label.name, 'glaictory')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.label.name, 'glaictory')) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/glaictory')) ||
+      (github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'glaictory/')) ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: 2bo/glaictory/.github/workflows/factory.yml@v1
+    with:
+      glaictory_ref: v1
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      GLAICTORY_APP_ID: ${{ secrets.GLAICTORY_APP_ID }}
+      GLAICTORY_APP_KEY: ${{ secrets.GLAICTORY_APP_KEY }}

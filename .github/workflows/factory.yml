@@ -1,0 +1,84 @@
+# glaictory の共通ワークフロー。各リポジトリの .github/workflows/glaictory.yml から呼ぶ。
+# P0: イベントを入口に振り分け、受け付けたことを issue / PR に書くところまで。
+# 設計 (P1)、実装とレビュー (P2)、判定と自動マージ (P3) はまだ空。
+name: glaictory-factory
+
+on:
+  workflow_call:
+    inputs:
+      glaictory_ref:
+        description: 2bo/glaictory のどの版を使うか (呼び出し側の @ と同じにする)
+        type: string
+        default: v1
+      config_path:
+        type: string
+        default: .glaictory/config.yml
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      GLAICTORY_APP_ID:
+        required: false
+      GLAICTORY_APP_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      entry: ${{ steps.route.outputs.entry }}
+      number: ${{ steps.route.outputs.number }}
+      config: ${{ steps.route.outputs.config }}
+    steps:
+      # 設定は PR のブランチではなく既定ブランチから読む (PR で規則を書き換えて通すのを防ぐ)
+      - name: 対象リポジトリの設定だけ取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .glaictory
+          persist-credentials: false
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          path: .glaictory-src
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 入口を決める
+        id: route
+        run: node .glaictory-src/src/cli-route.ts "${{ inputs.config_path }}"
+
+  # 受け付けたことを書く。P1 以降は各入口のジョブがこの役を引き継ぐ。
+  ack:
+    needs: route
+    if: needs.route.outputs.entry != 'skip' && needs.route.outputs.entry != 'daily'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: 受付のコメント
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENTRY: ${{ needs.route.outputs.entry }}
+          NUMBER: ${{ needs.route.outputs.number }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments" \
+            -f body="glaictory: 受け付けました (入口: \`${ENTRY}\`)。今は P0 なので、まだ作業はしません。"
+
+  daily:
+    needs: route
+    if: needs.route.outputs.entry == 'daily'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - run: echo "P0 では見回りはまだ何もしない" >> "$GITHUB_STEP_SUMMARY"
