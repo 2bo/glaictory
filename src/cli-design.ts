@@ -21,10 +21,12 @@ import {
   validateDesign,
 } from './design.ts';
 import { type Comment, GitHub } from './github.ts';
+import { renderPage } from './page.ts';
 import { COMMAND } from './route.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RUN_DIR = '.glaictory-run';
+const OUT_DIR = '.glaictory-out';
 
 export type Env = {
   repo: string;
@@ -143,7 +145,7 @@ export function claudeArgs(config: Config): string {
 
 // ---- publish ----
 
-export async function publish(e: Env, gh: GitHub, designJson: string, round: number, runUrl = '', why = ''): Promise<string> {
+export async function publish(e: Env, gh: GitHub, designJson: string, round: number, runUrl = '', why = '', pageUrl = ''): Promise<string> {
   let data: CardData;
   if (designJson.trim() === '') {
     const log = runUrl ? ` ログ: ${runUrl}` : '';
@@ -157,6 +159,7 @@ export async function publish(e: Env, gh: GitHub, designJson: string, round: num
   try {
     const design = validateDesign(designJson);
     data = { v: 1, state: design.size === 'L' ? 'split' : 'awaiting', round: Math.max(round, 1), design };
+    if (/^https:\/\/github\.com\//.test(pageUrl)) data.pageUrl = pageUrl;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await gh.comment(e.number, `glaictory: 設計役の出力を読めなかったので、カードを書かなかった (${clean(msg, 300)})。\`/glaictory revise もう一度\` でやり直せる。`);
@@ -171,6 +174,40 @@ export async function publish(e: Env, gh: GitHub, designJson: string, round: num
     : data.round === 1 ? '設計を書いた' : `設計を書き直した (${data.round} 回目)`;
   await gh.comment(e.number, `glaictory: ${what}。工場カードを見て返事をしてほしい → ${c.html_url ?? `#issuecomment-${c.id}`}`);
   return body;
+}
+
+// ---- 設計ページ (Actions の成果物にする HTML) ----
+
+// 設計が読めれば、Mermaid のソースを書き出す (図にするのは mermaid-cli の仕事)。読めなければ何もしない
+export function writeMermaid(designJson: string, outDir: string): boolean {
+  try {
+    const d = validateDesign(designJson);
+    if (d.mermaid === '') return false;
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, 'design.mmd'), `${d.mermaid}\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function buildPage(e: Env, gh: GitHub, designJson: string, round: number, outDir: string): Promise<string> {
+  let design: ReturnType<typeof validateDesign>;
+  try {
+    design = validateDesign(designJson);
+  } catch {
+    return ''; // 壊れた出力は publish が issue に知らせる
+  }
+  const issue = await gh.issue(e.number);
+  const svgPath = join(outDir, 'design.svg');
+  const svg = existsSync(svgPath) ? readFileSync(svgPath, 'utf8') : undefined;
+  const data: CardData = { v: 1, state: design.size === 'L' ? 'split' : 'awaiting', round: Math.max(round, 1), design };
+  const html = renderPage(data, { repo: e.repo, number: e.number, title: issue.title, svg });
+  mkdirSync(outDir, { recursive: true });
+  // archive: false では、ファイル名がそのまま成果物の名前になる
+  const file = join(outDir, `glaictory-design-${e.number}-r${data.round}.html`);
+  writeFileSync(file, html);
+  return file;
 }
 
 // ---- approve / help / notice ----
@@ -222,8 +259,23 @@ async function main(): Promise<void> {
       setOutput(e.output, 'claude_args', claudeArgs(e.config));
     }
     console.log(r.proceed ? `設計に進む (${r.round} 回目)` : `止める: ${r.reason}`);
+  } else if (cmd === 'mermaid') {
+    const ok = writeMermaid(process.env.DESIGN_JSON ?? '', OUT_DIR);
+    setOutput(e.output, 'has_mermaid', String(ok));
+  } else if (cmd === 'page') {
+    const file = await buildPage(e, gh, process.env.DESIGN_JSON ?? '', Number(process.env.ROUND ?? '1'), OUT_DIR);
+    setOutput(e.output, 'file', file);
+    console.log(file ? `設計ページ: ${file}` : '設計ページは作らない (出力が読めない)');
   } else if (cmd === 'publish') {
-    await publish(e, gh, process.env.DESIGN_JSON ?? '', Number(process.env.ROUND ?? '1'), process.env.RUN_URL ?? '', process.env.CLAUDE_ERROR ?? '');
+    await publish(
+      e,
+      gh,
+      process.env.DESIGN_JSON ?? '',
+      Number(process.env.ROUND ?? '1'),
+      process.env.RUN_URL ?? '',
+      process.env.CLAUDE_ERROR ?? '',
+      process.env.PAGE_URL ?? '',
+    );
   } else if (cmd === 'notice') {
     const reason = process.env.REASON ?? '';
     if (reason) await gh.comment(e.number, `glaictory: ${reason}`);

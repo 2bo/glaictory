@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { approveCmd, claudeArgs, type Env, feedbackOf, findCard, prepare, publish } from '../src/cli-design.ts';
 import { DEFAULT_CONFIG } from '../src/config.ts';
-import { approve, CARD_MARKER, criteriaHash, NEEDS_YOU, parseCard, renderCard, validateDesign } from '../src/design.ts';
+import { approve, CARD_MARKER, md, criteriaHash, NEEDS_YOU, parseCard, renderCard, validateDesign } from '../src/design.ts';
 import { type Comment, GitHub } from '../src/github.ts';
 
 const sample = {
@@ -22,8 +22,9 @@ const sample = {
 };
 
 test('設計の検証: メンションとカードを壊す並びを消す', () => {
-  const d = validateDesign(JSON.stringify({ ...sample, summary: 'a <!-- b --> @alice' }));
-  assert.equal(d.summary, 'a  b  @​alice');
+  const d = validateDesign(JSON.stringify({ ...sample, summary: 'a <!-- b --> @alice と @mastra/core と `@x/y`' }));
+  assert.equal(d.summary, 'a  b  @alice と @mastra/core と `@x/y`');
+  assert.equal(md(d.summary), 'a  b  @\u200balice と `@mastra/core` と `@x/y`');
   assert.throws(() => validateDesign({ ...sample, size: 'XL' }), /size/);
   assert.throws(() => validateDesign({ ...sample, acceptance_criteria: [] }), /1 個以上/);
   assert.throws(() => validateDesign({ ...sample, mermaid: 'rm -rf /' }), /mermaid/);
@@ -38,6 +39,9 @@ test('カードは書いて読み戻せる。承認で受け入れ条件を固�
   assert.ok(body.includes('```mermaid'));
   assert.ok(body.includes('← おすすめ'));
   assert.ok(body.includes('/glaictory approve'));
+  assert.ok(body.indexOf('返事のしかた') < body.indexOf('受け入れ条件'), '返事のしかたは上');
+  assert.ok(body.includes('<summary>手順 (2)</summary>'), '手順は折りたたむ');
+  assert.ok(renderCard({ v: 1, state: 'awaiting', round: 1, design, pageUrl: 'https://github.com/a/b/actions/runs/1/artifacts/2' }).includes('[設計ページを開く]'));
   const data = parseCard(body);
   assert.deepEqual(data?.design, design);
   const ok = approve(data!, '2bo', '2026-12-14 14:00 UTC');
@@ -175,4 +179,21 @@ test('publish: 出力が壊れていたらカードを書かずに知らせる',
 
 test('プロンプトのファイルがある', () => {
   assert.ok(existsSync(new URL('../prompts/design.md', import.meta.url)));
+});
+
+test('設計ページは単体の HTML で、外部を読まず、中身をエスケープする', async () => {
+  const { renderPage, safeSvg } = await import('../src/page.ts');
+  const design = validateDesign({ ...sample, summary: '<script>x</script> と `pnpm i`' });
+  const html = renderPage(
+    { v: 1, state: 'awaiting', round: 1, design },
+    { repo: 'alice/app', number: 3, title: 'a <b>', svg: '<svg onload="x()"><script>y</script><a href="https://evil">z</a><use href="#m"/></svg>' },
+  );
+  assert.ok(html.startsWith('<!DOCTYPE html>'));
+  assert.ok(!/<script/i.test(html), 'script を含まない');
+  assert.ok(!/<link|src=/i.test(html), '外部を読まない');
+  assert.ok(html.includes('&#60;script&#62;x'));
+  assert.ok(html.includes('<code>pnpm i</code>'));
+  assert.ok(html.includes('a &#60;b&#62;'));
+  assert.ok(!html.includes('onload') && !html.includes('evil') && html.includes('href="#m"'));
+  assert.equal(safeSvg('<?xml version="1.0"?><svg/>'), '<svg/>');
 });

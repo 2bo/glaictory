@@ -29,6 +29,7 @@ export type CardData = {
   approvedBy?: string;
   approvedAt?: string;
   criteriaHash?: string;
+  pageUrl?: string; // 設計ページ (Actions の成果物、zip にしない HTML)
 };
 
 export const CARD_MARKER = '<!-- glaictory:card -->';
@@ -67,11 +68,28 @@ export const DESIGN_SCHEMA = {
   },
 } as const;
 
-// カードの中で意味を持つ並びと、人へのメンションを消す
+// カードの目印 (HTML コメント) を壊す並びを消し、長さを切る。メンションの無害化は書き出すときに md() で行う
 export function clean(s: string, max: number): string {
-  let t = s.replace(/<!--|-->/g, '').replace(/@(?=[A-Za-z0-9_-])/g, '@​').replace(/\r/g, '').trim();
+  let t = s.replace(/<!--|-->/g, '').replace(/\r/g, '').replace(/\u200b/g, '').trim();
   if (t.length > max) t = `${t.slice(0, max)}…`;
   return t;
+}
+
+// Markdown の地の文に出すとき: @scope/pkg はコードにし、残りの @name は通知しないようにする。
+// コードの中 (`...`) はそのまま (コードの中ではメンションにならない)
+export function md(s: string): string {
+  return s
+    .split(/(`[^`]*`)/)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part
+        : part
+            .replace(/@([A-Za-z0-9_-]+\/[A-Za-z0-9._-]+)/g, '`@$1`')
+            .split(/(`[^`]*`)/)
+            .map((p, j) => (j % 2 === 1 ? p : p.replace(/@(?=[A-Za-z0-9_-])/g, '@\u200b')))
+            .join(''),
+    )
+    .join('');
 }
 
 function strList(v: unknown, name: string, opts: { min?: number; max: number; len: number }): string[] {
@@ -104,14 +122,14 @@ export function validateDesign(raw: unknown): Design {
   });
   return {
     size: o.size,
-    summary: clean(o.summary, 1500),
-    approach: strList(o.approach, 'approach', { max: 15, len: 400 }),
+    summary: clean(o.summary, 600),
+    approach: strList(o.approach, 'approach', { max: 10, len: 200 }),
     files: strList(o.files, 'files', { max: 30, len: 200 }),
     mermaid,
     acceptance_criteria: strList(o.acceptance_criteria, 'acceptance_criteria', { min: 1, max: 15, len: 400 }),
     verify_commands: strList(o.verify_commands, 'verify_commands', { max: 10, len: 300 }),
     questions,
-    risks: strList(o.risks, 'risks', { max: 10, len: 400 }),
+    risks: strList(o.risks, 'risks', { max: 6, len: 200 }),
     split: strList(o.split, 'split', { max: 8, len: 300 }),
   };
 }
@@ -123,52 +141,64 @@ export function criteriaHash(d: Design): string {
 const STATE_LABEL: Record<CardState, string> = {
   awaiting: '設計の確認待ち',
   approved: '承認済み',
-  split: '分割の提案 (大きすぎる)',
+  split: '大きすぎるので分割の提案',
 };
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 
+function details(summary: string, body: string[]): string[] {
+  return ['<details>', `<summary>${summary}</summary>`, '', ...body, '', '</details>', ''];
+}
+
+// 上から: 状態と要約 → 返事のしかた → 質問 → 受け入れ条件 → 図 → 折りたたんだ詳細
 export function renderCard(data: CardData): string {
   const d = data.design;
-  const lines: string[] = [CARD_MARKER, '## glaictory 工場カード', ''];
-  lines.push(`**状態**: ${STATE_LABEL[data.state]} · **大きさ**: ${d.size} · **設計**: ${data.round} 回目`);
+  const L: string[] = [CARD_MARKER, `## glaictory: ${STATE_LABEL[data.state]}`, ''];
+  L.push(`> ${md(d.summary).replace(/\n+/g, ' ')}`, '');
+  const meta = [`大きさ **${d.size}**`, `設計 ${data.round} 回目`];
+  if (data.pageUrl) meta.push(`[設計ページを開く](${data.pageUrl})`);
+  L.push(meta.join(' · '), '');
+
   if (data.state === 'approved') {
-    lines.push(`**承認**: ${data.approvedBy} (${data.approvedAt}) · 受け入れ条件の指紋 \`${data.criteriaHash}\``);
+    L.push(`**${data.approvedBy}** が ${data.approvedAt} に承認。受け入れ条件は固定した (指紋 \`${data.criteriaHash}\`)。変えるときは新しい issue にする。`, '');
+  } else {
+    L.push('**返事のしかた** (この issue にコメント)', '');
+    if (data.state === 'awaiting') {
+      L.push(`- \`/glaictory approve\` … この設計で進める${d.questions.length > 0 ? ' (質問はおすすめで答える)' : ''}`);
+    }
+    L.push('- `/glaictory revise 直してほしいこと` … 設計をやり直す (例: `/glaictory revise Q1 は B`)', '');
   }
-  lines.push('', '### 設計', '', d.summary, '');
-  if (d.approach.length > 0) lines.push(...d.approach.map((a, i) => `${i + 1}. ${a}`), '');
-  if (d.mermaid !== '') lines.push('```mermaid', d.mermaid, '```', '');
-  if (d.files.length > 0) lines.push(`触るファイル: ${d.files.map((f) => `\`${f.replace(/`/g, '')}\``).join(' ')}`, '');
-  if (data.state === 'split') {
-    lines.push('### 分け方の案', '', ...d.split.map((s) => `- ${s}`), '');
-  }
-  lines.push('### 受け入れ条件', '', ...d.acceptance_criteria.map((c) => `- [ ] ${c}`), '');
-  if (data.state === 'approved') lines.push('_承認のあとは書き換えない。変えるときは新しい issue にする。_', '');
-  if (d.verify_commands.length > 0) {
-    lines.push('### 検証コマンド', '', '```sh', ...d.verify_commands.map((c) => c.replace(/```/g, '')), '```', '');
-  }
-  if (d.risks.length > 0) lines.push('### 気をつけること', '', ...d.risks.map((r) => `- ${r}`), '');
+
   if (d.questions.length > 0) {
-    lines.push('### 確認してほしいこと', '');
+    L.push('### 決めてほしいこと', '');
     d.questions.forEach((q, i) => {
-      lines.push(`**Q${i + 1}. ${q.question}**`);
+      L.push(`**Q${i + 1}. ${md(q.question)}**`, '');
       q.options.forEach((o, j) => {
-        lines.push(`- ${LETTERS[j]}) ${o}${j === q.recommended ? ' ← おすすめ' : ''}`);
+        L.push(j === q.recommended ? `- **${LETTERS[j]}) ${md(o)}** ← おすすめ` : `- ${LETTERS[j]}) ${md(o)}`);
       });
-      if (q.why) lines.push(`  - おすすめの理由: ${q.why}`);
-      lines.push('');
+      if (q.why) L.push('', `<sub>おすすめの理由: ${md(q.why)}</sub>`);
+      L.push('');
     });
   }
-  if (data.state !== 'approved') {
-    lines.push('### 返事のしかた', '');
-    if (data.state === 'awaiting') {
-      lines.push(`- \`/glaictory approve\` … この設計で承認する${d.questions.length > 0 ? ' (質問はおすすめで答える)' : ''}`);
-    }
-    lines.push('- `/glaictory revise 直してほしいこと` … 設計をやり直す (例: `/glaictory revise Q1 は B`)', '');
+
+  if (data.state === 'split' && d.split.length > 0) {
+    L.push('### 分け方の案', '', ...d.split.map((x, i) => `${i + 1}. ${md(x)}`), '');
   }
+
+  L.push('### 受け入れ条件', '', ...d.acceptance_criteria.map((c) => `- [ ] ${md(c)}`), '');
+
+  if (d.mermaid !== '') L.push('### 図', '', '```mermaid', d.mermaid, '```', '');
+
+  if (d.approach.length > 0) L.push(...details(`手順 (${d.approach.length})`, d.approach.map((a, i) => `${i + 1}. ${md(a)}`)));
+  if (d.files.length > 0) L.push(...details(`触るファイル (${d.files.length})`, d.files.map((f) => `- \`${f.replace(/`/g, '')}\``)));
+  if (d.verify_commands.length > 0) {
+    L.push(...details('検証コマンド', ['```sh', ...d.verify_commands.map((c) => c.replace(/```/g, '')), '```']));
+  }
+  if (d.risks.length > 0) L.push(...details(`気をつけること (${d.risks.length})`, d.risks.map((r) => `- ${md(r)}`)));
+
   const blob = Buffer.from(JSON.stringify(data)).toString('base64');
-  lines.push(`<!-- glaictory:data ${blob} -->`);
-  return lines.join('\n');
+  L.push(`<!-- glaictory:data ${blob} -->`);
+  return L.join('\n');
 }
 
 export function parseCard(body: string): CardData | null {
