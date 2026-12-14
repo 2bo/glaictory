@@ -104,3 +104,15 @@ test('targets.yml', () => {
   assert.deepEqual(readTargets('repos:\n  - alice/app\n  - bad name\n  - acme/api.v2\n'), ['alice/app', 'acme/api.v2']);
   assert.throws(() => readTargets('orgs: [acme]\n'), /repos/);
 });
+
+test('App の manifest は必要な権限だけで、workflows を含まない', async () => {
+  const { manifest } = await import('../src/app.ts');
+  const m = manifest('glaictory', 'http://localhost:1234/callback') as {
+    default_permissions: Record<string, string>;
+    public: boolean;
+    hook_attributes: { active: boolean };
+  };
+  assert.deepEqual(m.default_permissions, { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' });
+  assert.equal(m.public, false);
+  assert.equal(m.hook_attributes.active, false);
+});

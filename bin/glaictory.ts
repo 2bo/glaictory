@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // glaictory の手元用コマンド。gh と git だけを使う (npm 依存なし、Node 22.18 以上)。
 //
+//   node bin/glaictory.ts app     [--name glaictory]           GitHub App を登録 (1 回だけ)
+//   node bin/glaictory.ts secrets [--repo owner/name ...]      App の ID と鍵を secret に入れる
 //   node bin/glaictory.ts install [--repo owner/name ...] [--dry-run]
 //   node bin/glaictory.ts doctor  [--repo owner/name ...]
 //
@@ -11,13 +13,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readApp, registerApp, SECRET_APP_KEY, SECRET_CLIENT_ID, setAppSecrets } from '../src/app.ts';
 import { DEFAULT_CONFIG } from '../src/config.ts';
 import { parseYaml } from '../src/yaml.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TARGETS = join(homedir(), '.config', 'glaictory', 'targets.yml');
 const INSTALL_BRANCH = 'glaictory-install'; // glaictory/ で始めない (工場の PR と区別する)
-const SECRETS = ['CLAUDE_CODE_OAUTH_TOKEN', 'GLAICTORY_APP_ID', 'GLAICTORY_APP_KEY'];
+const SECRETS = ['CLAUDE_CODE_OAUTH_TOKEN', SECRET_CLIENT_ID, SECRET_APP_KEY];
 
 const LABELS: { name: string; color: string; description: string }[] = [
   { name: DEFAULT_CONFIG.labels.design, color: '3b4fd8', description: 'glaictory: 設計から始める' },
@@ -34,17 +37,19 @@ function run(cmd: string, args: string[], opts: { cwd?: string; input?: string }
   return execFileSync(cmd, args, { cwd: opts.cwd, input: opts.input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
 }
 
-function parseArgs(argv: string[]): { cmd: string; repos: string[]; dryRun: boolean } {
+function parseArgs(argv: string[]): { cmd: string; repos: string[]; dryRun: boolean; name: string } {
   const [cmd = 'help', ...rest] = argv;
   const repos: string[] = [];
   let dryRun = false;
+  let name = 'glaictory';
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--dry-run') dryRun = true;
     else if (a === '--repo') repos.push(rest[++i] ?? '');
+    else if (a === '--name') name = rest[++i] ?? name;
     else throw new Error(`知らない引数: ${a}`);
   }
-  return { cmd, repos, dryRun };
+  return { cmd, repos, dryRun, name };
 }
 
 export function readTargets(src: string): string[] {
@@ -76,7 +81,7 @@ function missingSecrets(name: string): string[] {
 function warnings(repo: Repo): string[] {
   const w: string[] = [];
   const missing = missingSecrets(repo.nameWithOwner);
-  if (missing.length > 0) w.push(`secret が足りない: ${missing.join(', ')} (P1 から要る)`);
+  if (missing.length > 0) w.push(`secret が足りない: ${missing.join(', ')} (App の 2 つは glaictory secrets、トークンは gh secret set で)`);
   if (repo.ownerType === 'Organization') w.push('org のリポジトリ: .glaictory/config.yml の allowed_actors を必ず書く');
   if (repo.visibility !== 'PUBLIC') w.push('非公開: Actions は月 2,000 分の枠から引かれ、ブランチ保護は使えない (GitHub Free)');
   return w;
@@ -141,18 +146,27 @@ function doctor(name: string): void {
   for (const x of w) console.log(`  ! ${x}`);
 }
 
-function main(): void {
-  const { cmd, repos, dryRun } = parseArgs(process.argv.slice(2));
-  if (cmd === 'install') for (const r of targets(repos)) install(r, dryRun);
+async function main(): Promise<void> {
+  const { cmd, repos, dryRun, name } = parseArgs(process.argv.slice(2));
+  if (cmd === 'app') {
+    const app = await registerApp(name);
+    console.log(`App を登録しました: ${app.name} (ID ${app.id})`);
+    console.log(`鍵の置き場: ~/.config/glaictory/app.pem (他のユーザーは読めない)`);
+    console.log(`次に、使うリポジトリへ App を入れてください: https://github.com/apps/${app.slug}/installations/new`);
+  } else if (cmd === 'secrets') {
+    const app = readApp();
+    for (const r of targets(repos)) {
+      setAppSecrets(r);
+      console.log(`${r}: ${SECRET_CLIENT_ID} と ${SECRET_APP_KEY} を入れた (App ${app.slug})`);
+    }
+  } else if (cmd === 'install') for (const r of targets(repos)) install(r, dryRun);
   else if (cmd === 'doctor') for (const r of targets(repos)) doctor(r);
-  else console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 8).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+  else console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  try {
-    main();
-  } catch (e) {
+  main().catch((e) => {
     console.error(e instanceof Error ? e.message : e);
     process.exit(1);
-  }
+  });
 }

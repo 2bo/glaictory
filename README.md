@@ -40,6 +40,9 @@ P0 では、ラベルやコマンドを受け付けたことを issue / PR に�
 
 ```sh
 git clone git@github.com:2bo/glaictory.git && cd glaictory
+node bin/glaictory.ts app                                    # GitHub App を登録 (最初の 1 回だけ)
+node bin/glaictory.ts secrets --repo owner/name              # App の Client ID と鍵を secret に入れる
+gh secret set CLAUDE_CODE_OAUTH_TOKEN -R owner/name          # claude setup-token の値を貼る
 node bin/glaictory.ts install --repo owner/name --dry-run   # 何をするかだけ見る
 node bin/glaictory.ts install --repo owner/name             # ラベルを作り、PR を出す
 node bin/glaictory.ts doctor  --repo owner/name             # secret などの確認
@@ -59,12 +62,24 @@ repos:
 2. `.github/workflows/glaictory.yml` (呼び出し) と `.glaictory/config.yml` (設定、既にあれば触らない) を足す PR を出す
 3. secret の不足、org のリポジトリ、非公開リポジトリについて注意を出す
 
-### secret (P1 から要る)
+### GitHub App
+
+工場の書き込み (PR・push・コメント) は自作の GitHub App が `glaictory[bot]` として行います。`GITHUB_TOKEN` で出した PR や push では CI が動かないためです。
+
+`node bin/glaictory.ts app` はブラウザで GitHub の登録画面を開き、権限を入れた状態 (manifest) で App を作ります。
+
+- 権限: Contents / Pull requests / Issues の読み書き、Metadata の読み取り。Workflows は渡さない
+- Webhook なし、自分のアカウントだけで使う (public: false)
+- 秘密鍵は `~/.config/glaictory/app.pem` (0600) にだけ置き、画面には出さない。`secrets` はこれを標準入力で `gh secret set` に渡す
+
+登録したら、表示される URL から、使うリポジトリだけを選んで App を入れてください。
+
+### secret
 
 | 名前 | 中身 |
 |---|---|
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude setup-token` で作る。Pro の使用量から引かれる。自分しか書き込めないリポジトリにだけ置く |
-| `GLAICTORY_APP_ID` / `GLAICTORY_APP_KEY` | PR を出す自作の GitHub App。`GITHUB_TOKEN` で出した PR では CI が動かないため |
+| `GLAICTORY_CLIENT_ID` / `GLAICTORY_APP_KEY` | GitHub App の Client ID と秘密鍵。`glaictory secrets` が入れる。なければ受付のコメントは `GITHUB_TOKEN` で書く |
 
 ## 設定
 

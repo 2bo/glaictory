@@ -16,7 +16,7 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: false
-      GLAICTORY_APP_ID:
+      GLAICTORY_CLIENT_ID:
         required: false
       GLAICTORY_APP_KEY:
         required: false
@@ -56,6 +56,7 @@ jobs:
         run: node .glaictory-src/src/cli-route.ts "${{ inputs.config_path }}"
 
   # 受け付けたことを書く。P1 以降は各入口のジョブがこの役を引き継ぐ。
+  # App の secret があれば glaictory[bot] として書く。なければ github-actions[bot] で書く。
   ack:
     needs: route
     if: needs.route.outputs.entry != 'skip' && needs.route.outputs.entry != 'daily'
@@ -64,15 +65,28 @@ jobs:
     permissions:
       issues: write
       pull-requests: write
+    env:
+      HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
     steps:
+      - name: App のトークンを作る (1 時間で切れる)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GLAICTORY_CLIENT_ID }}
+          private-key: ${{ secrets.GLAICTORY_APP_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
       - name: 受付のコメント
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           ENTRY: ${{ needs.route.outputs.entry }}
           NUMBER: ${{ needs.route.outputs.number }}
+          WHO: ${{ steps.app.outputs.token && 'App' || 'GITHUB_TOKEN (App の secret がない)' }}
         run: |
           gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments" \
             -f body="glaictory: 受け付けました (入口: \`${ENTRY}\`)。今は P0 なので、まだ作業はしません。"
+          echo "- 書き込み: ${WHO}" >> "$GITHUB_STEP_SUMMARY"
 
   daily:
     needs: route
