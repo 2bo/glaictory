@@ -8,7 +8,8 @@ export type Entry =
   | 'review' // PR をレビューし、工場の PR なら直す
   | 'review-only' // PR にレビューコメントを書くだけ
   | 'approve' // 人が /glaictory approve で設計を承認
-  | 'command' // それ以外の /glaictory コマンド
+  | 'revise' // 人が /glaictory revise ... で設計のやり直しを頼んだ
+  | 'command' // それ以外の /glaictory コマンド (help を返す)
   | 'judge' // CI が終わった工場の PR のリスク判定
   | 'daily' // 毎日の見回り (止まっている仕事・学習)
   | 'skip';
@@ -100,6 +101,7 @@ export function route(eventName: string, payload: Payload, config: Config): Deci
     if (body !== COMMAND && !body.startsWith(`${COMMAND} `)) return skip('工場へのコマンドではない', n);
     const sub = body.slice(COMMAND.length).trim().split(/\s+/)[0] ?? '';
     if (sub === 'approve' || sub === 'ok') return { entry: 'approve', number: n, reason: '設計の承認' };
+    if (sub === 'revise') return { entry: 'revise', number: n, reason: '設計のやり直し' };
     return { entry: 'command', number: n, reason: `コマンド: ${sub || '(なし)'}` };
   }
 

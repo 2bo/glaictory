@@ -116,3 +116,8 @@ test('App の manifest は必要な権限だけで、workflows を含まない',
   assert.equal(m.public, false);
   assert.equal(m.hook_attributes.active, false);
 });
+
+test('/glaictory revise はやり直しの入口', () => {
+  const ev = { action: 'created', sender: alice, comment: { body: '/glaictory revise Q1 は B' }, issue: { number: 4 }, repository: repo };
+  assert.equal(route('issue_comment', ev, C).entry, 'revise');
+});

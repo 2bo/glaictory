@@ -1,6 +1,9 @@
 # glaictory の共通ワークフロー。各リポジトリの .github/workflows/glaictory.yml から呼ぶ。
-# P0: イベントを入口に振り分け、受け付けたことを issue / PR に書くところまで。
-# 設計 (P1)、実装とレビュー (P2)、判定と自動マージ (P3) はまだ空。
+# P1: 設計 (Claude が工場カードを書き、人が approve / revise で返事する) まで。
+# 実装とレビュー (P2)、判定と自動マージ (P3) はまだ空で、受付のコメントだけ返す。
+#
+# 権限の分け方: Claude が動くジョブ (design) は読み取りだけ。書き込みは別のジョブ (design-write など) が
+# Claude の出力を検証してから、App のトークンで行う。
 name: glaictory-factory
 
 on:
@@ -55,11 +58,141 @@ jobs:
         id: route
         run: node .glaictory-src/src/cli-route.ts "${{ inputs.config_path }}"
 
-  # 受け付けたことを書く。P1 以降は各入口のジョブがこの役を引き継ぐ。
-  # App の secret があれば glaictory[bot] として書く。なければ github-actions[bot] で書く。
+  # ---- 設計: Claude は読むだけ。出力は JSON で次のジョブに渡す ----
+  design:
+    needs: route
+    if: needs.route.outputs.entry == 'design' || needs.route.outputs.entry == 'revise'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      proceed: ${{ steps.prep.outputs.proceed }}
+      reason: ${{ steps.prep.outputs.reason }}
+      round: ${{ steps.prep.outputs.round }}
+      design: ${{ steps.claude.outputs.structured_output }}
+      claude: ${{ steps.claude.outcome }}
+    steps:
+      - name: 対象リポジトリを取る (既定ブランチ)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          path: .glaictory-src
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 材料を集める (issue はデータとしてファイルに置く)
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.route.outputs.number }}
+          ENTRY: ${{ needs.route.outputs.entry }}
+          CONFIG_JSON: ${{ needs.route.outputs.config }}
+        run: node .glaictory-src/src/cli-design.ts prepare
+      - name: 設計役 (Claude Code)
+        id: claude
+        if: steps.prep.outputs.proceed == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prep.outputs.prompt }}
+          claude_args: ${{ steps.prep.outputs.claude_args }}
+
+  # 設計の出力を検証して、工場カードを書く
+  design-write:
+    needs: [route, design]
+    if: always() && needs.design.result != 'skipped' && (needs.route.outputs.entry == 'design' || needs.route.outputs.entry == 'revise')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      issues: write
+    env:
+      HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
+      NUMBER: ${{ needs.route.outputs.number }}
+      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: App のトークンを作る (1 時間で切れる)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GLAICTORY_CLIENT_ID }}
+          private-key: ${{ secrets.GLAICTORY_APP_KEY }}
+          permission-issues: write
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 工場カードを書く
+        if: needs.design.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          DESIGN_JSON: ${{ needs.design.outputs.design }}
+          ROUND: ${{ needs.design.outputs.round }}
+        run: node src/cli-design.ts publish
+      - name: 止めた理由を書く
+        if: needs.design.outputs.proceed != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          REASON: ${{ needs.design.outputs.reason || '設計の準備で失敗した。Actions のログを見る' }}
+        run: node src/cli-design.ts notice
+
+  # /glaictory approve と /glaictory help
+  reply:
+    needs: route
+    if: needs.route.outputs.entry == 'approve' || needs.route.outputs.entry == 'command'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      issues: write
+    env:
+      HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
+    steps:
+      - name: App のトークンを作る (1 時間で切れる)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GLAICTORY_CLIENT_ID }}
+          private-key: ${{ secrets.GLAICTORY_APP_KEY }}
+          permission-issues: write
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 返事
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          NUMBER: ${{ needs.route.outputs.number }}
+          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          SUB: ${{ needs.route.outputs.entry == 'approve' && 'approve' || 'help' }}
+        run: node src/cli-design.ts "$SUB"
+
+  # まだ作っていない入口 (P2 以降) は受付のコメントだけ返す
   ack:
     needs: route
-    if: needs.route.outputs.entry != 'skip' && needs.route.outputs.entry != 'daily'
+    if: contains(fromJSON('["build","build-only","review","review-only"]'), needs.route.outputs.entry)
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -82,11 +215,9 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           ENTRY: ${{ needs.route.outputs.entry }}
           NUMBER: ${{ needs.route.outputs.number }}
-          WHO: ${{ steps.app.outputs.token && 'App' || 'GITHUB_TOKEN (App の secret がない)' }}
         run: |
           gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments" \
-            -f body="glaictory: 受け付けました (入口: \`${ENTRY}\`)。今は P0 なので、まだ作業はしません。"
-          echo "- 書き込み: ${WHO}" >> "$GITHUB_STEP_SUMMARY"
+            -f body="glaictory: 受け付けました (入口: \`${ENTRY}\`)。この入口 (実装・レビュー) はまだ作っていないので、作業はしません。"
 
   daily:
     needs: route
@@ -95,4 +226,4 @@ jobs:
     timeout-minutes: 2
     permissions: {}
     steps:
-      - run: echo "P0 では見回りはまだ何もしない" >> "$GITHUB_STEP_SUMMARY"
+      - run: echo "見回りはまだ何もしない" >> "$GITHUB_STEP_SUMMARY"
