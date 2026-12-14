@@ -72,6 +72,7 @@ jobs:
       reason: ${{ steps.prep.outputs.reason }}
       round: ${{ steps.prep.outputs.round }}
       design: ${{ steps.claude.outputs.structured_output }}
+      error: ${{ steps.why.outputs.error }}
       claude: ${{ steps.claude.outcome }}
     steps:
       - name: 対象リポジトリを取る (既定ブランチ)
@@ -109,11 +110,12 @@ jobs:
           claude_args: ${{ steps.prep.outputs.claude_args }}
       # 失敗したときだけ、最後の結果メッセージ (エラーの文) をログに出す。会話の中身は出さない
       - name: 設計役が失敗した理由
+        id: why
         if: steps.claude.outcome == 'failure'
         run: |
           f="$RUNNER_TEMP/claude-execution-output.json"
           [ -f "$f" ] || { echo "実行の記録がない"; exit 0; }
-          node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(m).filter(x=>x&&x.type==="result").pop()||{};console.log("result:",String(r.result||"(なし)").slice(0,500));console.log("subtype:",r.subtype,"is_error:",r.is_error)' "$f"
+          node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(m).filter(x=>x&&x.type==="result").pop()||{};console.log("result:",String(r.result||"(なし)").slice(0,500));console.log("subtype:",r.subtype,"is_error:",r.is_error);require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"error="+String(r.result||"").replace(/[\r\n]+/g," ").slice(0,300)+"\n")' "$f"
 
   # 設計の出力を検証して、工場カードを書く
   design-write:
@@ -151,6 +153,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           DESIGN_JSON: ${{ needs.design.outputs.design }}
+          CLAUDE_ERROR: ${{ needs.design.outputs.error }}
           ROUND: ${{ needs.design.outputs.round }}
         run: node src/cli-design.ts publish
       - name: 止めた理由を書く

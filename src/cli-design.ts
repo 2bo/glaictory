@@ -143,13 +143,14 @@ export function claudeArgs(config: Config): string {
 
 // ---- publish ----
 
-export async function publish(e: Env, gh: GitHub, designJson: string, round: number, runUrl = ''): Promise<string> {
+export async function publish(e: Env, gh: GitHub, designJson: string, round: number, runUrl = '', why = ''): Promise<string> {
   let data: CardData;
   if (designJson.trim() === '') {
     const log = runUrl ? ` ログ: ${runUrl}` : '';
+    const reason = why ? `\n\n> ${clean(why, 300).replace(/\n/g, ' ')}` : '';
     await gh.comment(
       e.number,
-      `glaictory: 設計役が結果を返さなかった (Claude の実行の失敗、使用量の上限、トークンの期限切れなど)。\`/glaictory revise もう一度\` でやり直せる。${log}`,
+      `glaictory: 設計役が結果を返さなかった (Claude の実行の失敗、使用量の上限、トークンの期限切れなど)。\`/glaictory revise もう一度\` でやり直せる。${log}${reason}`,
     );
     throw new Error('設計役の出力が空');
   }
@@ -168,7 +169,7 @@ export async function publish(e: Env, gh: GitHub, designJson: string, round: num
   const what = data.state === 'split'
     ? 'この issue は 1 本の PR に収まらない大きさなので、分け方を提案した'
     : data.round === 1 ? '設計を書いた' : `設計を書き直した (${data.round} 回目)`;
-  await gh.comment(e.number, `glaictory: ${what}。工場カードを見て返事をしてほしい → #issuecomment-${c.id}`);
+  await gh.comment(e.number, `glaictory: ${what}。工場カードを見て返事をしてほしい → ${c.html_url ?? `#issuecomment-${c.id}`}`);
   return body;
 }
 
@@ -222,7 +223,7 @@ async function main(): Promise<void> {
     }
     console.log(r.proceed ? `設計に進む (${r.round} 回目)` : `止める: ${r.reason}`);
   } else if (cmd === 'publish') {
-    await publish(e, gh, process.env.DESIGN_JSON ?? '', Number(process.env.ROUND ?? '1'), process.env.RUN_URL ?? '');
+    await publish(e, gh, process.env.DESIGN_JSON ?? '', Number(process.env.ROUND ?? '1'), process.env.RUN_URL ?? '', process.env.CLAUDE_ERROR ?? '');
   } else if (cmd === 'notice') {
     const reason = process.env.REASON ?? '';
     if (reason) await gh.comment(e.number, `glaictory: ${reason}`);

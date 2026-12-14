@@ -1,7 +1,7 @@
 // GitHub REST API の小さなクライアント。テストでは fetch を差し替える。
 export type Fetch = typeof fetch;
 
-export type Comment = { id: number; body: string; user: { login: string; type: string } };
+export type Comment = { id: number; body: string; html_url?: string; user: { login: string; type: string } };
 export type Issue = {
   number: number;
   title: string;
