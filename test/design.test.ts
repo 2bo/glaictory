@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -77,6 +77,21 @@ function fakeGitHub(state: { issue: Record<string, unknown>; comments: Comment[]
     const body = init?.body ? JSON.parse(init.body) : undefined;
     calls.push({ method, path, body });
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
+    if (path.includes('/artifacts')) {
+      const arts = (state as { arts?: { number: number; name: string; type: string; html_url: string; body: string }[] }).arts ?? [];
+      (state as { arts?: unknown }).arts = arts;
+      if (method === 'GET') return json(arts);
+      if (method === 'POST') {
+        const a = { number: arts.length + 1, name: body.name, type: body.type, body: body.body, html_url: `https://github.com/alice/app/issues/3/artifacts/${arts.length + 1}` };
+        arts.push(a);
+        return json(a, 201);
+      }
+      if (method === 'PATCH') {
+        const a = arts.find((x) => x.number === Number(path.split('/').pop()))!;
+        a.body = body.body;
+        return json(a);
+      }
+    }
     if (method === 'GET' && /\/issues\/\d+$/.test(path)) return json(state.issue);
     if (method === 'GET' && path.includes('/comments')) return json(state.comments);
     if (method === 'GET' && path.includes('/issues?state=open')) return json(Array.from({ length: state.waiting ?? 0 }, (_, i) => ({ number: 900 + i })));
@@ -196,4 +211,32 @@ test('設計ページは単体の HTML で、外部を読まず、中身をエ�
   assert.ok(html.includes('a &#60;b&#62;'));
   assert.ok(!html.includes('onload') && !html.includes('evil') && html.includes('href="#m"'));
   assert.equal(safeSvg('<?xml version="1.0"?><svg/>'), '<svg/>');
+});
+
+test('publish: 設計ページを issue artifact にしてカードからリンクし、やり直しでは同じ artifact を書き換える', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'glaictory-test-'));
+  const page = join(dir, 'p.html');
+  writeFileSync(page, '<!DOCTYPE html><p>v1</p>');
+  const { gh, calls, state } = fakeGitHub({ issue: openIssue, comments: [] });
+  await publish(baseEnv(), gh, JSON.stringify(sample), 1, '', '', page);
+  const card = findCard(state.comments);
+  assert.equal(card?.data.pageUrl, 'https://github.com/alice/app/issues/3/artifacts/1');
+  assert.ok(card?.comment.body.includes('[設計ページを開く](https://github.com/alice/app/issues/3/artifacts/1)'));
+  const post = calls.find((c) => c.method === 'POST' && c.path.endsWith('/artifacts'));
+  assert.equal((post?.body as { type: string }).type, 'embedded_html');
+  writeFileSync(page, '<!DOCTYPE html><p>v2</p>');
+  await publish(baseEnv(), gh, JSON.stringify(sample), 2, '', '', page);
+  assert.ok(calls.some((c) => c.method === 'PATCH' && c.path.endsWith('/artifacts/1')));
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/artifacts')).length, 1);
+});
+
+test('publish: issue artifact が作れなくてもカードは書く', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'glaictory-test-'));
+  const page = join(dir, 'p.html');
+  writeFileSync(page, 'x');
+  const { gh, state } = fakeGitHub({ issue: openIssue, comments: [] });
+  const broken = new GitHub('t', 'alice/app', (async (url: string, init?: { method?: string }) =>
+    String(url).includes('/artifacts') ? new Response('{}', { status: 403 }) : gh.f(url, init as RequestInit)) as typeof fetch);
+  await publish(baseEnv(), broken, JSON.stringify(sample), 1, '', '', page);
+  assert.equal(findCard(state.comments)?.data.pageUrl, undefined);
 });

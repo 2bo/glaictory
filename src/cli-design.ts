@@ -27,6 +27,7 @@ import { COMMAND } from './route.ts';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RUN_DIR = '.glaictory-run';
 const OUT_DIR = '.glaictory-out';
+export const PAGE_ARTIFACT = 'glaictory 設計ページ';
 
 export type Env = {
   repo: string;
@@ -145,7 +146,7 @@ export function claudeArgs(config: Config): string {
 
 // ---- publish ----
 
-export async function publish(e: Env, gh: GitHub, designJson: string, round: number, runUrl = '', why = '', pageUrl = ''): Promise<string> {
+export async function publish(e: Env, gh: GitHub, designJson: string, round: number, runUrl = '', why = '', pageFile = ''): Promise<string> {
   let data: CardData;
   if (designJson.trim() === '') {
     const log = runUrl ? ` ログ: ${runUrl}` : '';
@@ -159,11 +160,20 @@ export async function publish(e: Env, gh: GitHub, designJson: string, round: num
   try {
     const design = validateDesign(designJson);
     data = { v: 1, state: design.size === 'L' ? 'split' : 'awaiting', round: Math.max(round, 1), design };
-    if (/^https:\/\/github\.com\//.test(pageUrl)) data.pageUrl = pageUrl;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await gh.comment(e.number, `glaictory: 設計役の出力を読めなかったので、カードを書かなかった (${clean(msg, 300)})。\`/glaictory revise もう一度\` でやり直せる。`);
     throw err;
+  }
+  // 設計ページを issue artifact (HTML) にする。やり直しでは同じ artifact の新しい版になる。
+  // 失敗してもカードは書く (ページはおまけ、カードが正本)
+  if (pageFile && existsSync(pageFile)) {
+    try {
+      const a = await gh.upsertArtifact(e.number, { name: PAGE_ARTIFACT, type: 'embedded_html', body: readFileSync(pageFile, 'utf8') });
+      data.pageUrl = a.html_url;
+    } catch (err) {
+      console.warn(`設計ページを issue artifact にできなかった: ${err instanceof Error ? err.message : err}`);
+    }
   }
   const body = renderCard(data);
   const card = findCard(await gh.comments(e.number));
@@ -274,7 +284,7 @@ async function main(): Promise<void> {
       Number(process.env.ROUND ?? '1'),
       process.env.RUN_URL ?? '',
       process.env.CLAUDE_ERROR ?? '',
-      process.env.PAGE_URL ?? '',
+      process.env.PAGE_FILE ?? '',
     );
   } else if (cmd === 'notice') {
     const reason = process.env.REASON ?? '';

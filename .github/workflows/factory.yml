@@ -148,7 +148,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      # ---- 設計ページ: 図を SVG にして 1 枚の HTML に入れ、zip にしない成果物として上げる ----
+      # ---- 設計ページ: 図を SVG にして 1 枚の HTML に入れ、issue artifact (embedded_html) として issue に付ける ----
       - name: 図のソースを書き出す
         id: mmd
         if: needs.design.outputs.proceed == 'true'
@@ -174,19 +174,10 @@ jobs:
           DESIGN_JSON: ${{ needs.design.outputs.design }}
           ROUND: ${{ needs.design.outputs.round }}
         run: node src/cli-design.ts page
-      - name: 設計ページを成果物にする (zip にしない。ブラウザでそのまま開ける)
-        id: upload
-        if: steps.page.outputs.file != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ steps.page.outputs.file }}
-          archive: false
-          retention-days: 90
       - name: 工場カードを書く
         if: needs.design.outputs.proceed == 'true'
         env:
-          PAGE_URL: ${{ steps.upload.outputs.artifact-url }}
+          PAGE_FILE: ${{ steps.page.outputs.file }}
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           DESIGN_JSON: ${{ needs.design.outputs.design }}
           CLAUDE_ERROR: ${{ needs.design.outputs.error }}

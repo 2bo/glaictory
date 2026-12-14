@@ -1,6 +1,6 @@
-// 設計ページ: Actions の成果物として zip にせず上げる 1 枚の HTML。
-// GitHub は外部の CSS / JS を読まない単体の HTML ならブラウザでそのまま開ける (スマホも)。
-// だから CSS は中に書き、図は Mermaid を SVG にして埋め込む。JS は使わない。
+// 設計ページ: issue artifact (embedded_html) として issue に付ける 1 枚の HTML。
+// GitHub は HTML artifact を制限つきのサンドボックスで表示するので、外部を読まない単体の HTML にする。
+// CSS は中に書き、図は Mermaid を SVG にして埋め込む。JS は使わない。
 import type { CardData } from './design.ts';
 
 export function esc(s: string): string {
@@ -19,6 +19,8 @@ export function inline(s: string): string {
 export function safeSvg(svg: string): string {
   return svg
     .replace(/<\?xml[^>]*>/g, '')
+    // mermaid-cli がアイコン用に埋め込む @font-face (base64 で 150KB 超) は図に要らない
+    .replace(/@font-face\s*\{[^}]*\}/g, '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*')/gi, '')
     .replace(/(href|xlink:href)\s*=\s*("(?!#)[^"]*"|'(?!#)[^']*')/gi, '')

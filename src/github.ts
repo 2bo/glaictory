@@ -2,6 +2,8 @@
 export type Fetch = typeof fetch;
 
 export type Comment = { id: number; body: string; html_url?: string; user: { login: string; type: string } };
+export type IssueArtifact = { number: number; name: string; type: string; html_url: string };
+
 export type Issue = {
   number: number;
   title: string;
@@ -25,13 +27,13 @@ export class GitHub {
     this.api = api;
   }
 
-  async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async req<T>(method: string, path: string, body?: unknown, apiVersion = '2022-11-28'): Promise<T> {
     const r = await this.f(`${this.api}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${this.token}`,
         accept: 'application/vnd.github+json',
-        'x-github-api-version': '2022-11-28',
+        'x-github-api-version': apiVersion,
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -72,6 +74,27 @@ export class GitHub {
     } catch (e) {
       if (!String(e).includes(' 404 ')) throw e;
     }
+  }
+
+  // ---- issue artifacts (issue に付ける HTML などの成果物。版の履歴が残る) ----
+  static ARTIFACTS_API = '2026-03-10';
+
+  artifacts(n: number): Promise<IssueArtifact[]> {
+    return this.req('GET', `/repos/${this.repo}/issues/${n}/artifacts?per_page=100`, undefined, GitHub.ARTIFACTS_API);
+  }
+
+  createArtifact(n: number, a: { name: string; body: string; type: string }): Promise<IssueArtifact> {
+    return this.req('POST', `/repos/${this.repo}/issues/${n}/artifacts`, a, GitHub.ARTIFACTS_API);
+  }
+
+  updateArtifact(n: number, num: number, a: { name?: string; body: string }): Promise<IssueArtifact> {
+    return this.req('PATCH', `/repos/${this.repo}/issues/${n}/artifacts/${num}`, a, GitHub.ARTIFACTS_API);
+  }
+
+  // 同じ名前の artifact があれば書き換え (新しい版になる)、なければ作る
+  async upsertArtifact(n: number, a: { name: string; body: string; type: string }): Promise<IssueArtifact> {
+    const found = (await this.artifacts(n)).find((x) => x.name === a.name && x.type === a.type);
+    return found ? this.updateArtifact(n, found.number, { body: a.body }) : this.createArtifact(n, a);
   }
 
   // ラベル付きの開いている issue の数 (PR を除く)
