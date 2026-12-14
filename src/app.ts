@@ -48,10 +48,16 @@ export async function registerApp(name: string): Promise<AppInfo> {
     throw new Error(`もう登録済みです (${APP_JSON})。作り直すならこのファイルと app.pem を消してから`);
   }
   const state = randomBytes(16).toString('hex');
+  let port = 0; // listen のときに決まる。close のあとは server.address() が null になるので控えておく
+  let done = false;
   return await new Promise<AppInfo>((resolve, reject) => {
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
-      const port = (server.address() as { port: number }).port;
+      if (done) {
+        // 登録のあとに届いた読み込み (favicon など) には応えない
+        res.writeHead(410).end();
+        return;
+      }
       if (url.pathname === '/') {
         const m = JSON.stringify(manifest(name, `http://localhost:${port}/callback`));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -71,6 +77,7 @@ export async function registerApp(name: string): Promise<AppInfo> {
         res.writeHead(400).end('state か code が正しくありません');
         return;
       }
+      done = true; // code は 1 回しか使えないので、ここから先の要求は受けない
       try {
         const r = await fetch(`https://api.github.com/app-manifests/${code}/conversions`, {
           method: 'POST',
@@ -87,15 +94,17 @@ export async function registerApp(name: string): Promise<AppInfo> {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end('<meta charset="utf-8"><p>登録できました。このタブは閉じてかまいません。</p>');
         server.close();
+        server.closeAllConnections();
         resolve(info);
       } catch (e) {
         res.writeHead(500).end('登録の受け取りに失敗しました。端末を見てください');
         server.close();
+        server.closeAllConnections();
         reject(e);
       }
     });
     server.listen(0, '127.0.0.1', () => {
-      const port = (server.address() as { port: number }).port;
+      port = (server.address() as { port: number }).port;
       const local = `http://localhost:${port}/`;
       console.log(`ブラウザで開きます: ${local}`);
       try {
