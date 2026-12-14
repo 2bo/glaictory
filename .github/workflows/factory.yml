@@ -107,6 +107,13 @@ jobs:
           github_token: ${{ github.token }}
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: ${{ steps.prep.outputs.claude_args }}
+      # 失敗したときだけ、最後の結果メッセージ (エラーの文) をログに出す。会話の中身は出さない
+      - name: 設計役が失敗した理由
+        if: steps.claude.outcome == 'failure'
+        run: |
+          f="$RUNNER_TEMP/claude-execution-output.json"
+          [ -f "$f" ] || { echo "実行の記録がない"; exit 0; }
+          node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(m).filter(x=>x&&x.type==="result").pop()||{};console.log("result:",String(r.result||"(なし)").slice(0,500));console.log("subtype:",r.subtype,"is_error:",r.is_error)' "$f"
 
   # 設計の出力を検証して、工場カードを書く
   design-write:
