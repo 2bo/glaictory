@@ -11,7 +11,8 @@ export type Entry =
   | 'revise' // 人が /glaictory revise ... で設計のやり直しを頼んだ
   | 'command' // それ以外の /glaictory コマンド (help を返す)
   | 'judge' // CI が終わった工場の PR のリスク判定
-  | 'daily' // 毎日の見回り (止まっている仕事・学習)
+  | 'daily' // 毎日の見回り (学習、週 1 回の改善レポート)
+  | 'kaizen' // 改善レポートを今すぐ (/glaictory kaizen)
   | 'skip';
 
 export type Decision = { entry: Entry; number: number | null; reason: string };
@@ -115,6 +116,7 @@ export function route(eventName: string, payload: Payload, config: Config): Deci
     if (sub === 'approve' || sub === 'ok') return { entry: 'approve', number: n, reason: '設計の承認' };
     if (sub === 'revise') return { entry: 'revise', number: n, reason: '設計のやり直し' };
     if (sub === 'learn') return { entry: 'daily', number: n, reason: '学習を手で回す' };
+    if (sub === 'kaizen') return { entry: 'kaizen', number: n, reason: '改善レポートを今すぐ' };
     return { entry: 'command', number: n, reason: `コマンド: ${sub || '(なし)'}` };
   }
 
