@@ -253,7 +253,7 @@ export async function approveCmd(e: Env, gh: GitHub, now = new Date()): Promise<
 export const HELP = [
   'glaictory のコマンド:',
   '',
-  '- `/glaictory approve` (`ok`) … 工場カードの設計を承認して、実装を始める (承認済みなら実装だけやり直す)',
+  '- `/glaictory approve` (`ok`) … 工場カードの設計を承認して、実装を始める (承認済みなら実装だけやり直す。PR があれば書き換える)',
   '- `/glaictory revise 直してほしいこと` … 設計をやり直す (例: `/glaictory revise Q1 は B`)',
   '- `/glaictory help` … これを出す',
 ].join('\n');

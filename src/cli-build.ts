@@ -41,8 +41,7 @@ export async function prepare(e: Env, gh: GitHub): Promise<{ proceed: boolean; r
   const card = findCard(comments);
   if (card?.data.state === 'awaiting') return stop('設計がまだ承認されていない。工場カードを見て `/glaictory approve` で承認する');
   if (card?.data.state === 'split') return stop('大きすぎるので実装しない。分けた issue を作る');
-  const pr = await gh.openPull(branchFor(e.number));
-  if (pr) return stop(`この issue の PR はもうある → ${pr.html_url}`);
+  // PR があっても止めない: 既定ブランチの最新から作り直し、同じブランチに上書きして同じ PR を書き換える
 
   mkdirSync(RUN_DIR, { recursive: true });
   const human = comments.filter((c) => c.user.type !== 'Bot' && !c.body.trim().startsWith(COMMAND));

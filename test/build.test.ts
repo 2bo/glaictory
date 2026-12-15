@@ -143,7 +143,7 @@ test('prepare: 未承認と PR がある issue は止め、承認済みなら設
   try {
     assert.match((await prepare(env(), fake({ card: awaiting }).gh)).reason, /承認されていない/);
     const pr = { number: 7, html_url: 'https://github.com/alice/app/pull/7', head: { ref: 'glaictory/issue-3' }, body: '' };
-    assert.match((await prepare(env(), fake({ card: approved, pulls: [pr] }).gh)).reason, /PR はもうある/);
+    assert.equal((await prepare(env(), fake({ card: approved, pulls: [pr] }).gh)).proceed, true, "PR があっても作り直す");
     const r = await prepare(env(), fake({ card: approved }).gh);
     assert.equal(r.proceed, true);
     const task = readFileSync('.glaictory-run/task.md', 'utf8');

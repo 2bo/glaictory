@@ -29,7 +29,7 @@ P1 で動くのは設計だけです。issue に `glaictory` を付けると、C
 
 実装 (P2 の前半):
 
-- `/glaictory approve` で承認すると、そのまま実装に進む。承認済みの issue でもう一度 `approve` すると、PR がなければ実装をやり直す。`glaictory:build` / `glaictory:build-only` のラベルでも始まる (工場カードがなければ issue の本文を設計として使う)
+- `/glaictory approve` で承認すると、そのまま実装に進む。承認済みの issue でもう一度 `approve` すると、実装をやり直す (既定ブランチの最新から作り直し、PR があれば同じ PR を書き換える)。`glaictory:build` / `glaictory:build-only` のラベルでも始まる (工場カードがなければ issue の本文を設計として使う)
 - 実装役 (Claude) は読み取りのトークンだけで作業ツリーを変える。Edit / Write / Bash を使えるが、Web は使えない。commit や push はしない
 - 工場は変更をパッチにしてから、設計の検証コマンドを自分で実行して結果を残す (実装役の自己申告を信じない)
 - 別のジョブが App のトークンでパッチを検証する。`.github/`、`.glaictory/`、秘密のファイル (dotenv) に触れる変更と 5 MB を超える変更は PR にしない。通れば `glaictory/issue-<番号>` に積んで PR を出す (`Closes #番号`)。やり直しでは同じブランチに上書きし、同じ PR を書き換える
