@@ -1,10 +1,10 @@
 # glaictory の共通ワークフロー。各リポジトリの .github/workflows/glaictory.yml から呼ぶ。
 # 設計 (Claude が工場カードを書き、人が approve / revise で返事する) と、
-# 実装 (承認のあと Claude が実装し、工場が検証コマンドを走らせ、App が PR を出す) まで。
-# レビュー (P2 の後半)、判定と自動マージ (P3) はまだ空で、受付のコメントだけ返す。
+# 実装 (承認のあと Claude が実装し、工場が検証コマンドを走らせ、App が PR を出す)、
+# レビュー (工場の PR は指摘を直してもう一度レビュー、人の PR には提案だけ) まで。判定と自動マージ (P3) はまだない。
 #
 # 権限の分け方: Claude が動くジョブ (design / build) は読み取りのトークンだけ。書き込みは別のジョブ
-# (design-write / build-write) が Claude の出力を検証してから、App のトークンで行う。
+# (design-write / build-write / review-write / fix-write) が Claude の出力を検証してから、App のトークンで行う。
 name: glaictory-factory
 
 on:
@@ -401,17 +401,91 @@ jobs:
           REASON: ${{ needs.build.outputs.reason || '実装の準備で失敗した。Actions のログを見る' }}
         run: node src/cli-build.ts notice
 
-  # まだ作っていない入口 (レビュー) は受付のコメントだけ返す
-  ack:
+  # ---- レビュー: Claude は読むだけ。指摘は JSON で次のジョブに渡す ----
+  review:
     needs: route
-    if: contains(fromJSON('["review","review-only"]'), needs.route.outputs.entry)
+    if: needs.route.outputs.entry == 'review' || needs.route.outputs.entry == 'review-only'
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      proceed: ${{ steps.prep.outputs.proceed }}
+      reason: ${{ steps.prep.outputs.reason }}
+      round: ${{ steps.prep.outputs.round }}
+      mode: ${{ steps.prep.outputs.mode }}
+      head_sha: ${{ steps.prep.outputs.head_sha }}
+      head_ref: ${{ steps.prep.outputs.head_ref }}
+      review: ${{ steps.claude.outputs.structured_output }}
+      error: ${{ steps.why.outputs.error }}
+    steps:
+      - name: PR の head を取る (既定ブランチとの差を出すので履歴ごと)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ needs.route.outputs.number }}/head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          path: .glaictory-src
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 材料を集める (PR の中身はデータとしてファイルに置く)
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.route.outputs.number }}
+          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
+        run: node .glaictory-src/src/cli-review.ts prepare
+      - name: レビュー役 (Claude Code)
+        id: claude
+        if: steps.prep.outputs.proceed == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prep.outputs.prompt }}
+          claude_args: ${{ steps.prep.outputs.claude_args }}
+      - name: レビュー役が失敗した理由
+        id: why
+        if: steps.claude.outcome == 'failure'
+        run: |
+          f="$RUNNER_TEMP/claude-execution-output.json"
+          [ -f "$f" ] || { echo "実行の記録がない"; exit 0; }
+          node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(m).filter(x=>x&&x.type==="result").pop()||{};console.log("result:",String(r.result||"(なし)").slice(0,500));console.log("subtype:",r.subtype,"is_error:",r.is_error);require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"error="+String(r.result||"").replace(/[\r\n]+/g," ").slice(0,300)+"\n")' "$f"
+      - name: 差分を次のジョブに渡す (行コメントの位置を確かめるため)
+        if: steps.prep.outputs.proceed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: glaictory-review
+          path: .glaictory-run/diff.patch
+          retention-days: 7
+
+  # 指摘を検証して PR のレビューとして書き、直すかを決める (App のトークン)
+  review-write:
+    needs: [route, review]
+    if: always() && (needs.review.result == 'success' || needs.review.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       issues: write
       pull-requests: write
+    outputs:
+      next: ${{ steps.publish.outputs.next }}
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
+      NUMBER: ${{ needs.route.outputs.number }}
+      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: App のトークンを作る (1 時間で切れる)
         id: app
@@ -420,16 +494,205 @@ jobs:
         with:
           client-id: ${{ secrets.GLAICTORY_CLIENT_ID }}
           private-key: ${{ secrets.GLAICTORY_APP_KEY }}
-          permission-issues: write
           permission-pull-requests: write
-      - name: 受付のコメント
+          permission-issues: write
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 差分を受け取る
+        if: needs.review.outputs.proceed == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: glaictory-review
+          path: ${{ runner.temp }}/glaictory-review
+      - name: レビューを書く
+        id: publish
+        if: needs.review.outputs.proceed == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           ENTRY: ${{ needs.route.outputs.entry }}
-          NUMBER: ${{ needs.route.outputs.number }}
+          REVIEW_JSON: ${{ needs.review.outputs.review }}
+          CLAUDE_ERROR: ${{ needs.review.outputs.error }}
+          ROUND: ${{ needs.review.outputs.round }}
+          MODE: ${{ needs.review.outputs.mode }}
+          HEAD_SHA: ${{ needs.review.outputs.head_sha }}
+          DIFF_FILE: ${{ runner.temp }}/glaictory-review/diff.patch
+        run: node src/cli-review.ts publish
+      - name: 止めた理由を書く
+        if: needs.review.outputs.proceed != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          REASON: ${{ needs.review.outputs.reason || 'レビューの準備で失敗した。Actions のログを見る' }}
+        run: node src/cli-review.ts notice
+
+  # ---- 直し: 工場の PR だけ。Claude は読み取りのトークンで作業ツリーを変え、パッチにして渡す ----
+  fix:
+    needs: [route, review, review-write]
+    if: always() && needs.review-write.outputs.next == 'fix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      proceed: ${{ steps.prep.outputs.proceed }}
+      reason: ${{ steps.prep.outputs.reason }}
+      result: ${{ steps.claude.outputs.structured_output }}
+      error: ${{ steps.why.outputs.error }}
+    steps:
+      - name: レビューした版を取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.review.outputs.head_sha }}
+          persist-credentials: false
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          path: .glaictory-src
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 工場の作業場所を変更の対象から外し、パッケージマネージャーを使えるようにする
         run: |
-          gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments" \
-            -f body="glaictory: 受け付けました (入口: \`${ENTRY}\`)。この入口 (レビュー) はまだ作っていないので、作業はしません。"
+          printf '%s\n' .glaictory-src/ .glaictory-run/ .glaictory-out/ >> .git/info/exclude
+          corepack enable || true
+      - name: 材料を集める
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.route.outputs.number }}
+          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          REVIEW_JSON: ${{ needs.review.outputs.review }}
+        run: node .glaictory-src/src/cli-review.ts fix-prepare
+      - name: 直し役 (Claude Code)
+        id: claude
+        if: steps.prep.outputs.proceed == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prep.outputs.prompt }}
+          claude_args: ${{ steps.prep.outputs.claude_args }}
+      - name: 直し役が失敗した理由
+        id: why
+        if: steps.claude.outcome == 'failure'
+        run: |
+          f="$RUNNER_TEMP/claude-execution-output.json"
+          [ -f "$f" ] || { echo "実行の記録がない"; exit 0; }
+          node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(m).filter(x=>x&&x.type==="result").pop()||{};console.log("result:",String(r.result||"(なし)").slice(0,500));console.log("subtype:",r.subtype,"is_error:",r.is_error);require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"error="+String(r.result||"").replace(/[\r\n]+/g," ").slice(0,300)+"\n")' "$f"
+      - name: 変更をパッチにする
+        if: steps.prep.outputs.proceed == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/glaictory-build"
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/glaictory-build/change.patch"
+          git diff --cached --stat | tail -1
+          git reset -q
+      - name: 検証コマンドを工場が実行する
+        if: steps.prep.outputs.proceed == 'true' && steps.claude.outcome == 'success'
+        continue-on-error: true
+        env:
+          VERIFY_OUT: ${{ runner.temp }}/glaictory-build/verify-result.json
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.route.outputs.number }}
+          CONFIG_JSON: ${{ needs.route.outputs.config }}
+        run: node .glaictory-src/src/cli-build.ts verify
+      - name: 変更と検証の結果を次のジョブに渡す
+        if: always() && steps.prep.outputs.proceed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: glaictory-fix
+          path: ${{ runner.temp }}/glaictory-build/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # 直しを工場のブランチに積んで push し、もう一度レビューに回す (App のトークン)
+  fix-write:
+    needs: [route, review, fix]
+    if: always() && (needs.fix.result == 'success' || needs.fix.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    env:
+      HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
+      NUMBER: ${{ needs.route.outputs.number }}
+      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: App のトークンを作る (1 時間で切れる)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GLAICTORY_CLIENT_ID }}
+          private-key: ${{ secrets.GLAICTORY_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 工場のブランチを取る (push できる形で)
+        if: needs.fix.outputs.proceed == 'true' && env.HAS_APP == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.review.outputs.head_ref }}
+          path: target
+          token: ${{ steps.app.outputs.token }}
+      - name: 変更と検証の結果を受け取る
+        if: needs.fix.outputs.proceed == 'true' && env.HAS_APP == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: glaictory-fix
+          path: ${{ runner.temp }}/glaictory-build
+      - name: コミットする人 (App の bot)
+        id: who
+        if: needs.fix.outputs.proceed == 'true' && env.HAS_APP == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+          echo "name=${SLUG}[bot]" >> "$GITHUB_OUTPUT"
+          echo "email=${id}+${SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+      - name: 直しを push して、もう一度レビューに回す
+        if: needs.fix.outputs.proceed == 'true' && env.HAS_APP == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BUILD_JSON: ${{ needs.fix.outputs.result }}
+          CLAUDE_ERROR: ${{ needs.fix.outputs.error }}
+          BUILD_DIR: ${{ runner.temp }}/glaictory-build
+          TARGET_DIR: target
+          COMMITTER_NAME: ${{ steps.who.outputs.name }}
+          COMMITTER_EMAIL: ${{ steps.who.outputs.email }}
+        run: node src/cli-review.ts fix-publish
+      - name: 止めた理由を書く
+        if: needs.fix.outputs.proceed != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          REASON: ${{ needs.fix.outputs.reason || '直しの準備で失敗した。Actions のログを見る' }}
+        run: node src/cli-review.ts notice
 
   daily:
     needs: route

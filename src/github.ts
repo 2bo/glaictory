@@ -2,7 +2,18 @@
 export type Fetch = typeof fetch;
 
 export type Comment = { id: number; body: string; html_url?: string; user: { login: string; type: string } };
-export type Pull = { number: number; html_url: string; head: { ref: string }; body: string | null };
+export type Pull = {
+  number: number;
+  html_url: string;
+  title?: string;
+  state?: string;
+  user?: { login: string; type: string };
+  head: { ref: string; sha?: string; repo?: { full_name: string } | null };
+  base?: { ref: string };
+  body: string | null;
+};
+export type Review = { id: number; body: string | null; html_url?: string; user: { login: string; type: string }; commit_id?: string };
+export type ReviewComment = { path: string; line: number; start_line?: number; side: 'RIGHT'; start_side?: 'RIGHT'; body: string };
 export type IssueArtifact ={ number: number; name: string; type: string; html_url: string };
 
 export type Issue = {
@@ -113,6 +124,19 @@ export class GitHub {
 
   updatePull(n: number, p: { title?: string; body?: string }): Promise<Pull> {
     return this.req('PATCH', `/repos/${this.repo}/pulls/${n}`, p);
+  }
+
+  pull(n: number): Promise<Pull> {
+    return this.req('GET', `/repos/${this.repo}/pulls/${n}`);
+  }
+
+  async reviews(n: number): Promise<Review[]> {
+    return this.req('GET', `/repos/${this.repo}/pulls/${n}/reviews?per_page=100`);
+  }
+
+  // event は COMMENT だけ使う (工場は承認も変更要求もしない。マージを止める・通すのは人と判定の仕事)
+  createReview(n: number, r: { commit_id: string; body: string; comments: ReviewComment[] }): Promise<Review> {
+    return this.req('POST', `/repos/${this.repo}/pulls/${n}/reviews`, { ...r, event: 'COMMENT' });
   }
 
   // ラベル付きの開いている issue の数 (PR を除く)

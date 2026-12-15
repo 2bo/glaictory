@@ -33,6 +33,22 @@ test('PR のラベルでレビューの入口が決まる。フォークは扱�
   assert.equal(route('pull_request', ev('glaictory:review', 'mallory/app'), C).entry, 'skip');
 });
 
+test('工場の App が自分の PR に review を付け直したときだけ、bot でも動く', () => {
+  const bot = { login: 'glaictory[bot]', type: 'Bot' };
+  const ev = (name: string, ref: string, head = 'alice/app') => ({
+    action: 'labeled',
+    sender: bot,
+    label: { name },
+    pull_request: { number: 4, head: { ref, repo: { full_name: head } } },
+    repository: repo,
+  });
+  assert.equal(route('pull_request', ev('glaictory:review', 'glaictory/issue-3'), C).entry, 'review');
+  assert.equal(route('pull_request', ev('glaictory:review', 'feature/x'), C).entry, 'skip');
+  assert.equal(route('pull_request', ev('glaictory:review-only', 'glaictory/issue-3'), C).entry, 'skip');
+  assert.equal(route('pull_request', ev('glaictory:review', 'glaictory/issue-3', 'mallory/app'), C).entry, 'skip');
+  assert.equal(route('issues', { action: 'labeled', sender: bot, label: { name: 'glaictory:build' }, issue: { number: 3 }, repository: repo }, C).entry, 'skip');
+});
+
 test('許された人だけが動かせる。bot の操作では動かない', () => {
   const ev = (sender: { login: string; type: string }, r = repo) => ({ action: 'labeled', sender, label: { name: 'glaictory' }, issue: { number: 1 }, repository: r });
   assert.equal(route('issues', ev({ login: 'bob', type: 'User' }), C).entry, 'skip');

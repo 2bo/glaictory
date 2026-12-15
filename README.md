@@ -8,13 +8,13 @@ GitHub の issue / PR にラベルを付けると、Claude Code が設計・実�
 
 読みは「グライクトリー」(GitHub + Claude + AI + factory)。
 
-## いまの状態: P2 (実装まで)
+## いまの状態: P2
 
 | 段階 | 中身 | 状態 |
 |---|---|---|
 | P0 | 共通ワークフローの骨組み、イベントの振り分け、`glaictory install` | 済 |
 | P1 | 設計: issue に設計カードと図を書き、人の承認を待つ | 済 |
-| P2 | 実装とレビュー | **実装まで** (レビューは未着手) |
+| P2 | 実装とレビュー | **ここ** |
 | P3 | リスク判定と自動マージ (最初は記録だけ) | 未着手 |
 | P4 | 複数の org、Claude Duet / Routines との連携 | 未着手 |
 | P5 | レビュー内容の学習 | 未着手 |
@@ -33,9 +33,16 @@ P1 で動くのは設計だけです。issue に `glaictory` を付けると、C
 - 実装役 (Claude) は読み取りのトークンだけで作業ツリーを変える。Edit / Write / Bash を使えるが、Web は使えない。commit や push はしない
 - 工場は変更をパッチにしてから、設計の検証コマンドを自分で実行して結果を残す (実装役の自己申告を信じない)
 - 別のジョブが App のトークンでパッチを検証する。`.github/`、`.glaictory/`、秘密のファイル (dotenv) に触れる変更と 5 MB を超える変更は PR にしない。通れば `glaictory/issue-<番号>` に積んで PR を出す (`Closes #番号`)。やり直しでは同じブランチに上書きし、同じ PR を書き換える
-- PR を出したら issue に `glaictory:needs-you` を付ける。マージは人が決める
+- PR を出したら issue に `glaictory:needs-you` を付け、PR に `glaictory:review` を付けてレビューに回す
 
-レビューの入口は、まだ受付のコメントだけです。
+レビュー (P2 の後半):
+
+- レビュー役 (Claude、初期値は opus) は Read / Glob / Grep だけで差分を読み、指摘を JSON で返す。工場が検証して PR のレビュー (COMMENT) として書く。承認も変更要求もしない
+- 指摘は行ごとのコメントにし、置き換えで直せるものは GitHub の提案 (suggestion) にする。差分の外の行への指摘は本文に回す
+- 工場の PR (`glaictory/` のブランチ) で must / should があれば、直し役が同じブランチを直して push し、もう一度レビューに回す。周回は `limits.review_rounds` (初期値 3) まで。終わったら issue に知らせる
+- 人の PR には提案だけ (`review.fix_human_prs: suggest`)。`glaictory:review-only` はどの PR でもレビューを書くだけ
+- 周回は App が PR に `glaictory:review` を付け直して回す。bot の操作で動くのは、この組み合わせ (工場のブランチ、review ラベル、同じリポジトリ) だけ
+- マージは人が決める (自動マージは P3)
 
 ## 入口
 

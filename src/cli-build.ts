@@ -105,6 +105,41 @@ function git(cwd: string, args: string[], extraEnv: Record<string, string> = {})
   return r.stdout;
 }
 
+// パッチを PR にしてよいか。だめなら理由 (「〜ので」に続く形)
+export function patchProblem(patch: string): string | null {
+  if (Buffer.byteLength(patch) > MAX_PATCH_BYTES) return `変更が大きすぎる (${Math.round(Buffer.byteLength(patch) / 1024)} KB) ので issue を分ける。その`;
+  const denied = patchFiles(patch).filter((f) => matchAny(f, BUILD_DENY));
+  if (denied.length > 0) return `触ってはいけないファイルを変えた (${denied.map((f) => `\`${f.replace(/`/g, '')}\``).join(', ')}) `;
+  return null;
+}
+
+// パッチを from の上にコミットして branch に push する
+export function commitPatch(o: {
+  cwd: string;
+  branch: string;
+  from: string;
+  patch: string;
+  message: string;
+  committer: { name: string; email: string };
+  force: boolean;
+}): void {
+  const tmp = mkdtempSync(join(tmpdir(), 'glaictory-'));
+  const patchFile = join(tmp, 'change.patch');
+  writeFileSync(patchFile, o.patch.endsWith('\n') ? o.patch : `${o.patch}\n`);
+  const msgFile = join(tmp, 'commit.msg');
+  writeFileSync(msgFile, o.message);
+  const who = {
+    GIT_AUTHOR_NAME: o.committer.name,
+    GIT_AUTHOR_EMAIL: o.committer.email,
+    GIT_COMMITTER_NAME: o.committer.name,
+    GIT_COMMITTER_EMAIL: o.committer.email,
+  };
+  git(o.cwd, ['checkout', '-q', '-B', o.branch, o.from]);
+  git(o.cwd, ['apply', '--index', '--binary', '--whitespace=nowarn', patchFile]);
+  git(o.cwd, ['commit', '--no-verify', '-F', msgFile], who);
+  git(o.cwd, ['push', ...(o.force ? ['--force'] : []), 'origin', `HEAD:refs/heads/${o.branch}`]);
+}
+
 export type PublishInput = {
   resultJson: string;
   patch: string;
@@ -136,39 +171,18 @@ export async function publish(e: Env, gh: GitHub, p: PublishInput): Promise<stri
     await gh.addLabels(e.number, [NEEDS_YOU]);
     return null;
   }
-  if (Buffer.byteLength(p.patch) > MAX_PATCH_BYTES) {
-    await gh.comment(e.number, `glaictory: 変更が大きすぎる (${Math.round(Buffer.byteLength(p.patch) / 1024)} KB) ので PR にしなかった。issue を分ける。${log}`);
-    return null;
-  }
-  const files = patchFiles(p.patch);
-  const denied = files.filter((f) => matchAny(f, BUILD_DENY));
-  if (denied.length > 0) {
-    await gh.comment(
-      e.number,
-      `glaictory: 実装役が触ってはいけないファイルを変えたので、PR にしなかった: ${denied.map((f) => `\`${f.replace(/`/g, '')}\``).join(', ')}。${log}`,
-    );
+  const problem = patchProblem(p.patch);
+  if (problem) {
+    await gh.comment(e.number, `glaictory: ${problem}ので、PR にしなかった。${log}`);
     await gh.addLabels(e.number, [NEEDS_YOU]);
     return null;
   }
+  const files = patchFiles(p.patch);
 
   const issue = await gh.issue(e.number);
   const branch = branchFor(e.number);
-  const tmp = mkdtempSync(join(tmpdir(), 'glaictory-'));
-  const patchFile = join(tmp, 'change.patch');
-  writeFileSync(patchFile, p.patch.endsWith('\n') ? p.patch : `${p.patch}\n`);
-  const who = {
-    GIT_AUTHOR_NAME: p.committer.name,
-    GIT_AUTHOR_EMAIL: p.committer.email,
-    GIT_COMMITTER_NAME: p.committer.name,
-    GIT_COMMITTER_EMAIL: p.committer.email,
-  };
-  git(p.cwd, ['checkout', '-q', '-B', branch, `origin/${p.base}`]);
-  git(p.cwd, ['apply', '--index', '--binary', '--whitespace=nowarn', patchFile]);
-  const msgFile = join(tmp, 'commit.msg');
-  writeFileSync(msgFile, commitMessage(e.number, issue.title, result));
-  git(p.cwd, ['commit', '--no-verify', '-F', msgFile], who);
-  // 工場のブランチは工場だけが書くので、やり直しでは上書きする
-  git(p.cwd, ['push', '--force', 'origin', `HEAD:refs/heads/${branch}`]);
+  // 工場のブランチは工場だけが書くので、やり直しでは既定ブランチの最新から作って上書きする
+  commitPatch({ cwd: p.cwd, branch, from: `origin/${p.base}`, patch: p.patch, message: commitMessage(e.number, issue.title, result), committer: p.committer, force: true });
 
   const card = findCard(await gh.comments(e.number))?.data ?? null;
   const body = renderPrBody({ issue: e.number, result, verify: p.verify, card, runUrl: p.runUrl, files: new Set(files).size, stat: patchStat(p.patch) });
@@ -182,8 +196,11 @@ export async function publish(e: Env, gh: GitHub, p: PublishInput): Promise<stri
     : failed === 0 ? `検証コマンドは ${p.verify.length} 本すべて通った` : `検証コマンドが ${failed} 本通らなかった (${p.verify.length} 本中)`;
   const unmet = result.criteria.filter((c) => c.status !== 'done').length;
   const crit = unmet > 0 ? `。満たせたか分からない受け入れ条件が ${unmet} 個ある` : '';
-  await gh.comment(e.number, `glaictory: 実装して PR を出した → ${pr.html_url}\n\n${verdict}${crit}。中身を見てマージするか決めてほしい。${blocked}`);
+  await gh.comment(e.number, `glaictory: 実装して PR を出した → ${pr.html_url}\n\n${verdict}${crit}。続けて工場がレビューする。${blocked}`);
   await gh.addLabels(e.number, [NEEDS_YOU]);
+  // レビューに回す: App が review ラベルを付けると、工場の PR に限って次の実行が始まる
+  await gh.removeLabel(pr.number, e.config.labels.review);
+  await gh.addLabels(pr.number, [e.config.labels.review]);
   return pr.html_url;
 }
 

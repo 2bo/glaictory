@@ -218,6 +218,7 @@ test('publish: パッチをブランチに積んで push し、PR を出す。�
   assert.equal(create?.body?.base, 'main');
   assert.match(f.comments.at(-1)!.body, /PR を出した → https:\/\/github.com\/alice\/app\/pull\/7/);
   assert.match(f.comments.at(-1)!.body, /1 本通らなかった/);
+  assert.ok(f.calls.some((c) => c.method === "POST" && c.path.endsWith("/issues/7/labels") && JSON.stringify(c.body).includes("glaictory:review")), "PR をレビューに回す");
 
   // 2 回目: 同じブランチに force push し、PR は作らずに書き換える
   const again = await publish(env(), f.gh, { ...input, verify: [] });

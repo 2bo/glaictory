@@ -23,7 +23,7 @@ type Payload = {
   sender?: User;
   label?: { name?: string };
   issue?: { number?: number; pull_request?: unknown };
-  pull_request?: { number?: number; head?: { repo?: { full_name?: string } | null }; user?: User };
+  pull_request?: { number?: number; head?: { ref?: string; repo?: { full_name?: string } | null }; user?: User };
   comment?: { body?: string; user?: User };
   repository?: { full_name?: string; owner?: User };
   workflow_run?: {
@@ -68,6 +68,17 @@ export function route(eventName: string, payload: Payload, config: Config): Deci
     const pr = run.pull_requests?.[0]?.number ?? null;
     if (pr === null) return skip('PR にひもづかない CI');
     return { entry: 'judge', number: pr, reason: `CI ${run.conclusion ?? '?'} → リスク判定` };
+  }
+
+  // 工場の App が自分の PR に review ラベルを付け直したときだけ、bot の操作でも動く (実装 → レビュー → 直す の周回)。
+  // 周回の上限はレビューの側で数える
+  if (eventName === 'pull_request' && payload.action === 'labeled' && isBot(sender)) {
+    const pr = payload.pull_request;
+    const n = pr?.number ?? null;
+    if (payload.label?.name !== L.review) return skip('bot の操作', n);
+    if (!(pr?.head?.ref ?? '').startsWith(BRANCH_PREFIX)) return skip('工場のブランチではない PR への bot の操作', n);
+    if (pr?.head?.repo?.full_name !== payload.repository?.full_name) return skip('フォークの PR はレビューしない', n);
+    return { entry: 'review', number: n, reason: '工場の PR のレビュー (工場から)' };
   }
 
   // ここから下は人の操作が起点。工場自身 (bot) の書き込みでは動かない (二重起動を防ぐ)
