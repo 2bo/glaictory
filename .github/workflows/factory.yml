@@ -455,6 +455,8 @@ jobs:
           github_token: ${{ github.token }}
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: ${{ steps.prep.outputs.claude_args }}
+          # 周回は工場の App (bot) がラベルを付けて起きる。bot を通すのは route が工場のブランチの review だけに絞っているから
+          allowed_bots: '*'
       - name: レビュー役が失敗した理由
         id: why
         if: steps.claude.outcome == 'failure'
@@ -585,6 +587,10 @@ jobs:
           github_token: ${{ github.token }}
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: ${{ steps.prep.outputs.claude_args }}
+          # 周回は工場の App (bot) がラベルを付けて起きる。bot を通すのは route が工場のブランチの review だけに絞っているから
+          allowed_bots: '*'
+          # 工場の PR の作者は App なので、そのままだと検証のコマンドを断られる。直すのは工場のブランチだけ
+          restrict_untrusted_prs: 'false'
       - name: 直し役が失敗した理由
         id: why
         if: steps.claude.outcome == 'failure'
