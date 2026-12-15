@@ -256,6 +256,7 @@ export const HELP = [
   '',
   '- `/glaictory approve` (`ok`) … 工場カードの設計を承認して、実装を始める (承認済みなら実装だけやり直す。PR があれば書き換える)',
   '- `/glaictory revise 直してほしいこと` … 設計をやり直す (例: `/glaictory revise Q1 は B`)',
+  '- `/glaictory learn` … 人の返事から覚えたことを今すぐ更新する (ふだんは毎日 1 回)',
   '- `/glaictory help` … これを出す',
 ].join('\n');
 

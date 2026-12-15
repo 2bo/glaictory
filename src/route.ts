@@ -64,6 +64,7 @@ export function route(eventName: string, payload: Payload, config: Config): Deci
     const run = payload.workflow_run;
     if (!run) return skip('workflow_run の中身がない');
     if (!(run.head_branch ?? '').startsWith(BRANCH_PREFIX)) return skip('工場のブランチではない');
+    if (run.head_branch === `${BRANCH_PREFIX}memory`) return skip('学習の PR は判定しない');
     if (run.head_repository?.full_name !== payload.repository?.full_name) return skip('フォークからの実行');
     const pr = run.pull_requests?.[0]?.number ?? null;
     if (pr === null) return skip('PR にひもづかない CI');
@@ -113,6 +114,7 @@ export function route(eventName: string, payload: Payload, config: Config): Deci
     const sub = body.slice(COMMAND.length).trim().split(/\s+/)[0] ?? '';
     if (sub === 'approve' || sub === 'ok') return { entry: 'approve', number: n, reason: '設計の承認' };
     if (sub === 'revise') return { entry: 'revise', number: n, reason: '設計のやり直し' };
+    if (sub === 'learn') return { entry: 'daily', number: n, reason: '学習を手で回す' };
     return { entry: 'command', number: n, reason: `コマンド: ${sub || '(なし)'}` };
   }
 

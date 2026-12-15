@@ -1,7 +1,7 @@
 // GitHub REST API の小さなクライアント。テストでは fetch を差し替える。
 export type Fetch = typeof fetch;
 
-export type Comment = { id: number; node_id?: string; body: string; html_url?: string; user: { login: string; type: string } };
+export type Comment = { id: number; node_id?: string; created_at?: string; body: string; html_url?: string; user: { login: string; type: string } };
 
 // 工場の失敗の知らせ (目印つき、または目印を付ける前の版の文)
 export const FAILED_MARKER = '<!-- glaictory:failed -->';

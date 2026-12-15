@@ -2,7 +2,8 @@
 # 設計 (Claude が工場カードを書き、人が approve / revise で返事する) と、
 # 実装 (承認のあと Claude が実装し、工場が検証コマンドを走らせ、App が PR を出す)、
 # レビュー (工場の PR は指摘を直してもう一度レビュー、人の PR には提案だけ)、
-# 判定 (工場の PR が条件をそろえたら、auto_merge.mode が on のときだけ自動マージ) まで。
+# 判定 (工場の PR が条件をそろえたら、auto_merge.mode が on のときだけ自動マージ)、
+# 学習 (毎日、人の返事から .glaictory/memory.md を書き直して PR にする)。
 #
 # 権限の分け方: Claude が動くジョブ (design / build) は読み取りのトークンだけ。書き込みは別のジョブ
 # (design-write / build-write / review-write / fix-write) が Claude の出力を検証してから、App のトークンで行う。
@@ -746,11 +747,115 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: node src/cli-judge.ts
 
-  daily:
+  # ---- 学習: 毎日 (と /glaictory learn)。前回から増えた人の返事があるときだけ Claude が memory.md を書き直す ----
+  learn:
     needs: route
     if: needs.route.outputs.entry == 'daily'
     runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions: {}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      proceed: ${{ steps.prep.outputs.proceed }}
+      count: ${{ steps.prep.outputs.count }}
+      until: ${{ steps.prep.outputs.until }}
+      result: ${{ steps.claude.outputs.structured_output }}
     steps:
-      - run: echo "見回りはまだ何もしない" >> "$GITHUB_STEP_SUMMARY"
+      - name: 対象リポジトリを取る (既定ブランチ)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: 工場のコードを取る
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          path: .glaictory-src
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 前回から増えた人の返事を集める
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: '0'
+          CONFIG_JSON: ${{ needs.route.outputs.config }}
+        run: node .glaictory-src/src/cli-learn.ts prepare
+      - name: 学習役 (Claude Code)
+        id: claude
+        if: steps.prep.outputs.proceed == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prep.outputs.prompt }}
+          claude_args: ${{ steps.prep.outputs.claude_args }}
+          allowed_bots: '*'
+
+  # 書き直した memory.md を PR にする (App のトークン)。マージは人
+  learn-write:
+    needs: [route, learn]
+    if: always() && needs.learn.result == 'success' && needs.learn.outputs.proceed == 'true' && needs.learn.outputs.result != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
+      NUMBER: '0'
+      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: App のトークンを作る (1 時間で切れる)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GLAICTORY_CLIENT_ID }}
+          private-key: ${{ secrets.GLAICTORY_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: 工場のコードを取る
+        if: env.HAS_APP == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.HAS_APP == 'true'
+        with:
+          node-version: 24
+      - name: 対象リポジトリを取る (push できる形で)
+        if: env.HAS_APP == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: target
+          token: ${{ steps.app.outputs.token }}
+      - name: コミットする人 (App の bot)
+        id: who
+        if: env.HAS_APP == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+          echo "name=${SLUG}[bot]" >> "$GITHUB_OUTPUT"
+          echo "email=${id}+${SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+      - name: 覚えたことを PR にする
+        if: env.HAS_APP == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          LEARN_JSON: ${{ needs.learn.outputs.result }}
+          UNTIL: ${{ needs.learn.outputs.until }}
+          COUNT: ${{ needs.learn.outputs.count }}
+          TARGET_DIR: target
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          COMMITTER_NAME: ${{ steps.who.outputs.name }}
+          COMMITTER_EMAIL: ${{ steps.who.outputs.email }}
+        run: node src/cli-learn.ts publish
