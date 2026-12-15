@@ -39,7 +39,7 @@ export type Env = {
   output?: string;
 };
 
-function env(): Env {
+export function env(): Env {
   const payload = process.env.GITHUB_EVENT_PATH && existsSync(process.env.GITHUB_EVENT_PATH)
     ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
     : {};
@@ -59,7 +59,7 @@ function env(): Env {
   };
 }
 
-function setOutput(file: string | undefined, key: string, value: string): void {
+export function setOutput(file: string | undefined, key: string, value: string): void {
   if (!file) {
     console.log(`[output] ${key}=${value.length > 200 ? `${value.slice(0, 200)}…` : value}`);
     return;
@@ -222,32 +222,38 @@ export async function buildPage(e: Env, gh: GitHub, designJson: string, round: n
 
 // ---- approve / help / notice ----
 
-export async function approveCmd(e: Env, gh: GitHub, now = new Date()): Promise<void> {
+// 承認する。承認済みでも、まだ PR がなければ実装を (もう一度) 始める。戻り値は実装に進むか
+export async function approveCmd(e: Env, gh: GitHub, now = new Date()): Promise<boolean> {
   const card = findCard(await gh.comments(e.number));
   if (!card) {
     await gh.comment(e.number, 'glaictory: 承認する設計がない。先に issue に glaictory ラベルを付ける。');
-    return;
+    return false;
+  }
+  if (card.data.state === 'approved') {
+    await gh.comment(e.number, `glaictory: 設計は承認済み (指紋 \`${card.data.criteriaHash}\`)。実装を始める。`);
+    return true;
   }
   let next: CardData;
   try {
     next = approve(card.data, e.actor, now.toISOString().slice(0, 16).replace('T', ' ') + ' UTC');
   } catch (err) {
     await gh.comment(e.number, `glaictory: 承認できなかった: ${err instanceof Error ? err.message : err}`);
-    return;
+    return false;
   }
   await gh.editComment(card.comment.id, renderCard(next));
   await gh.removeLabel(e.number, NEEDS_YOU);
   const q = next.design.questions.length > 0 ? '質問はおすすめで答えた扱いにした。' : '';
   await gh.comment(
     e.number,
-    `glaictory: 設計を承認として受け付けた。${q}受け入れ条件を固定した (指紋 \`${next.criteriaHash}\`)。実装の工程 (P2) はまだないので、ここで止まる。`,
+    `glaictory: 設計を承認として受け付けた。${q}受け入れ条件を固定した (指紋 \`${next.criteriaHash}\`)。続けて実装を始める。`,
   );
+  return true;
 }
 
 export const HELP = [
   'glaictory のコマンド:',
   '',
-  '- `/glaictory approve` (`ok`) … 工場カードの設計を承認する',
+  '- `/glaictory approve` (`ok`) … 工場カードの設計を承認して、実装を始める (承認済みなら実装だけやり直す)',
   '- `/glaictory revise 直してほしいこと` … 設計をやり直す (例: `/glaictory revise Q1 は B`)',
   '- `/glaictory help` … これを出す',
 ].join('\n');
@@ -290,7 +296,7 @@ async function main(): Promise<void> {
     const reason = process.env.REASON ?? '';
     if (reason) await gh.comment(e.number, `glaictory: ${reason}`);
   } else if (cmd === 'approve') {
-    await approveCmd(e, gh);
+    setOutput(e.output, 'build', String(await approveCmd(e, gh)));
   } else if (cmd === 'help') {
     await gh.comment(e.number, HELP);
   } else {

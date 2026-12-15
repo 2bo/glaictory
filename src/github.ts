@@ -2,7 +2,8 @@
 export type Fetch = typeof fetch;
 
 export type Comment = { id: number; body: string; html_url?: string; user: { login: string; type: string } };
-export type IssueArtifact = { number: number; name: string; type: string; html_url: string };
+export type Pull = { number: number; html_url: string; head: { ref: string }; body: string | null };
+export type IssueArtifact ={ number: number; name: string; type: string; html_url: string };
 
 export type Issue = {
   number: number;
@@ -95,6 +96,23 @@ export class GitHub {
   async upsertArtifact(n: number, a: { name: string; body: string; type: string }): Promise<IssueArtifact> {
     const found = (await this.artifacts(n)).find((x) => x.name === a.name && x.type === a.type);
     return found ? this.updateArtifact(n, found.number, { body: a.body }) : this.createArtifact(n, a);
+  }
+
+  // ---- PR ----
+
+  // このリポジトリのブランチ head から出ている開いた PR (なければ null)
+  async openPull(head: string): Promise<Pull | null> {
+    const owner = this.repo.split('/')[0];
+    const got = await this.req<Pull[]>('GET', `/repos/${this.repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}`);
+    return got[0] ?? null;
+  }
+
+  createPull(p: { title: string; head: string; base: string; body: string }): Promise<Pull> {
+    return this.req('POST', `/repos/${this.repo}/pulls`, p);
+  }
+
+  updatePull(n: number, p: { title?: string; body?: string }): Promise<Pull> {
+    return this.req('PATCH', `/repos/${this.repo}/pulls/${n}`, p);
   }
 
   // ラベル付きの開いている issue の数 (PR を除く)
