@@ -42,6 +42,7 @@ export async function gather(gh: GitHub, n: number, wait = 3000): Promise<{ pr: 
       reviewState: review,
       verify: meta ? { total: meta.verifyTotal, failed: meta.verifyFailed } : null,
       ci: await gh.ci(sha),
+      reverts: await gh.revertedFactoryPrs().catch(() => null),
     },
   };
 }

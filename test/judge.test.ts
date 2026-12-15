@@ -22,6 +22,7 @@ const good: JudgeInput = {
   reviewState: 'success',
   verify: { total: 3, failed: 0 },
   ci: [],
+  reverts: [],
 };
 
 test('判定: 条件が全部そろったときだけマージしてよい', () => {
@@ -50,6 +51,9 @@ test('判定: 条件が全部そろったときだけマージしてよい', () 
   no({ mergeable: false }, /競合/);
   no({ mergeable: null }, /計算中/);
   no({ labels: ['glaictory:hold'] }, /hold/);
+  no({ reverts: [3, 7] }, /ブレーカー: 直近 7 日で工場の PR が 2 件 revert された \(#3, #7\)/);
+  no({ reverts: null }, /revert を数えられなかった/);
+  assert.equal(judge({ ...good, reverts: [3] }, DEFAULT_CONFIG).ok, true, '1 件なら止めない');
   // public なら上限は max_lines
   assert.equal(judge({ ...good, isPrivate: false, additions: 150 }, DEFAULT_CONFIG).ok, true);
   // 必須の CI を名前で
@@ -81,7 +85,7 @@ const design = validateDesign({
 });
 const card: CardData = approve({ v: 1, state: 'awaiting', round: 1, design }, 'alice', 'now');
 
-function fake(over: { mergeable?: boolean | null; review?: string; checks403?: boolean } = {}) {
+function fake(over: { mergeable?: boolean | null; review?: string; checks403?: boolean; commits?: { sha: string; commit: { message: string } }[] } = {}) {
   const calls: { method: string; path: string; body?: Record<string, unknown> }[] = [];
   const comments: Record<number, Comment[]> = { 5: [{ id: 1, body: renderCard(card), user: { login: 'glaictory[bot]', type: 'Bot' } }], 6: [] };
   let pullReads = 0;
@@ -105,6 +109,9 @@ function fake(over: { mergeable?: boolean | null; review?: string; checks403?: b
     if (method === 'GET' && path.includes('/commits/abc/check-runs')) {
       return over.checks403 ? json({ message: 'Resource not accessible by integration' }, 403) : json({ check_runs: [{ name: 'glaictory / judge', status: 'in_progress', conclusion: null }] });
     }
+    if (method === 'GET' && path.includes('/repos/alice/app/commits?since=')) return json(over.commits ?? []);
+    if (method === 'GET' && /\/commits\/[0-9a-f]+\/pulls$/.test(path)) return json([{ number: 2, head: { ref: 'glaictory/issue-1' } }]);
+    if (method === 'GET' && path === '/repos/alice/app/pulls/4') return json({ number: 4, head: { ref: 'glaictory/issue-3' }, body: '' });
     if (method === 'PUT' && path.endsWith('/pulls/6/merge')) return json({ merged: true, sha: 'm1' });
     if (method === 'DELETE') return new Response(null, { status: 204 });
     const n = Number(/\/issues\/(\d+)\//.exec(path)?.[1]);
@@ -158,6 +165,18 @@ test('run: on なら全部そろったときだけマージしてブランチを
   const v = await run(env('on'), h.gh, 0);
   assert.equal(v?.merged, false);
   assert.match(h.comments[6]?.[0]?.body ?? '', /Checks の読み取り権限/);
+
+  // ブレーカー: revert のコミットと Revert ボタンの PR が 1 件ずつ → 2 件で止まる
+  const b = fake({
+    commits: [
+      { sha: 'r1', commit: { message: 'Revert "x"\n\nThis reverts commit 1234567abc.' } },
+      { sha: 'r2', commit: { message: 'Revert "y" (#9)\n\nReverts alice/app#4' } },
+      { sha: 'r3', commit: { message: 'ふつうのコミット' } },
+    ],
+  });
+  const br = await run(env('on'), b.gh, 0);
+  assert.equal(br?.merged, false);
+  assert.match(b.comments[6]?.[0]?.body ?? '', /ブレーカー.*#2, #4/);
 
   const k = fake();
   assert.equal(await run(env('off'), k.gh, 0), null);

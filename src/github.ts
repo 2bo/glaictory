@@ -255,6 +255,25 @@ export class GitHub {
     return out;
   }
 
+  // 直近 days 日に既定ブランチで revert された、工場の PR (glaictory/ のブランチ) の番号。
+  // revert のコミット (This reverts commit <sha>) と、GitHub の Revert ボタンの PR (Reverts owner/repo#N) の両方を見る
+  async revertedFactoryPrs(days = 7, now = new Date()): Promise<number[]> {
+    const since = new Date(now.getTime() - days * 86400_000).toISOString();
+    const found = new Set<number>();
+    const commits = await this.req<{ sha: string; commit: { message: string } }[]>('GET', `/repos/${this.repo}/commits?since=${since}&per_page=100`);
+    for (const c of commits) {
+      for (const m of c.commit.message.matchAll(/This reverts commit ([0-9a-f]{7,40})/g)) {
+        const prs = await this.req<{ number: number; head: { ref: string } }[]>('GET', `/repos/${this.repo}/commits/${m[1]}/pulls`).catch(() => []);
+        for (const p of prs) if (p.head.ref.startsWith('glaictory/')) found.add(p.number);
+      }
+      for (const m of c.commit.message.matchAll(/Reverts [\w.-]+\/[\w.-]+#(\d+)/g)) {
+        const p = await this.pull(Number(m[1])).catch(() => null);
+        if (p?.head.ref.startsWith('glaictory/')) found.add(p.number);
+      }
+    }
+    return [...found].sort((a, b) => a - b);
+  }
+
   mergePull(n: number, sha: string, title: string): Promise<{ merged: boolean; sha: string }> {
     return this.req('PUT', `/repos/${this.repo}/pulls/${n}/merge`, { merge_method: 'squash', sha, commit_title: title });
   }

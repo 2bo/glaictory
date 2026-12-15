@@ -23,6 +23,7 @@ export type Config = {
     maxFiles: number;
     privateRepos: { maxLines: number; maxFiles: number };
     observeWeeks: number;
+    maxReverts7d: number; // 直近 7 日で工場の PR の revert がこの数に達したら、自動マージを止める
   };
   denyPaths: string[];
   checks: string[];
@@ -48,6 +49,7 @@ export const DEFAULT_CONFIG: Config = {
     maxFiles: 10,
     privateRepos: { maxLines: 100, maxFiles: 5 },
     observeWeeks: 4,
+    maxReverts7d: 2,
   },
   denyPaths: ['.github/**', '.glaictory/**', '**/*.lock', '**/migrations/**', '**/.env*'],
   checks: [],
@@ -118,6 +120,7 @@ export function loadConfig(src: string | null): Config {
         maxFiles: num(pr.max_files, d.autoMerge.privateRepos.maxFiles),
       },
       observeWeeks: num(am.observe_weeks, d.autoMerge.observeWeeks),
+      maxReverts7d: num(am.max_reverts_7d, d.autoMerge.maxReverts7d),
     },
     denyPaths: strs(root.deny_paths, d.denyPaths),
     checks: strs(root.checks, d.checks),

@@ -48,6 +48,8 @@ P1 で動くのは設計だけです。issue に `glaictory` を付けると、C
 
 - 工場の PR のレビューが ✓ になったとき、または CI (`workflow_run`) が終わったときに、自動マージしてよいかを判定して PR に書く (1 つのコメントを書き換える)
 - 条件は全部そろったときだけ ✓: 工場の PR、設計から承認された実装 (`build-only` は除く)、大きさが `auto_merge.sizes`、変更の行数とファイル数が上限以内 (private は `private_repos` の上限)、`deny_paths` に触れない、`glaictory/review` が ✓、検証コマンドが全部通った、CI が全部 ✓ (`checks` を書けばその名前)、下書きでない、競合なし、`glaictory:hold` が付いていない
+- ブレーカー: 直近 7 日で工場の PR が `auto_merge.max_reverts_7d` (初期値 2) 件 revert されたら、自動マージを止める (revert のコミットと、GitHub の Revert ボタンの PR の両方を数える)
+- レビュー役は「検査のすり抜け」(テストを消す・スキップする、lint や型検査を緩める、CI や検査の設定を変える、失敗を握りつぶす) を必ず must にする
 - 分からないことはマージしない側に倒す。CI を読むには App に **Checks: Read** の権限が要る (なければ「CI を読めなかった」でマージしない)
 - `auto_merge.mode`: `observe` (初期値) は判定を書くだけ、`on` は squash でマージしてブランチを消す、`off` は判定もしない
 

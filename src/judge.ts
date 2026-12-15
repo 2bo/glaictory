@@ -21,6 +21,8 @@ export type JudgeInput = {
   verify: { total: number; failed: number } | null;
   // CI: 名前ごとの結果。読めなかったら null
   ci: { name: string; state: 'success' | 'failure' | 'pending' }[] | null;
+  // 直近 7 日に revert された工場の PR の番号。数えられなかったら null
+  reverts: number[] | null;
 };
 
 export const HOLD_LABEL = 'glaictory:hold';
@@ -50,6 +52,14 @@ export function judge(i: JudgeInput, c: Config): Verdict {
   add(...ciCheck(i.ci, c.checks));
   add(!i.draft, i.draft ? '下書きの PR' : '下書きではない');
   add(i.mergeable === true, i.mergeable === true ? '競合なし' : i.mergeable === false ? '競合がある' : 'マージできるか GitHub が計算中');
+  add(
+    i.reverts !== null && i.reverts.length < am.maxReverts7d,
+    i.reverts === null
+      ? '直近の revert を数えられなかった'
+      : i.reverts.length < am.maxReverts7d
+        ? `直近 7 日の工場の PR の revert ${i.reverts.length} 件 (止めるのは ${am.maxReverts7d} 件から)`
+        : `ブレーカー: 直近 7 日で工場の PR が ${i.reverts.length} 件 revert された (${i.reverts.map((n) => `#${n}`).join(', ')})。自動マージを止めている`,
+  );
   add(!i.labels.includes(HOLD_LABEL), i.labels.includes(HOLD_LABEL) ? `\`${HOLD_LABEL}\` が付いている` : `\`${HOLD_LABEL}\` は付いていない`);
   return { ok: checks.every((x) => x.ok), checks };
 }

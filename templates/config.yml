@@ -35,6 +35,7 @@ auto_merge:
     max_lines: 100
     max_files: 5
   observe_weeks: 4
+  max_reverts_7d: 2 # 直近 7 日で工場の PR がこの数だけ revert されたら、自動マージを止める (ブレーカー)
 
 # ここに触れる PR は自動マージしない
 deny_paths:
