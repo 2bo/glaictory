@@ -1,7 +1,8 @@
 # glaictory の共通ワークフロー。各リポジトリの .github/workflows/glaictory.yml から呼ぶ。
 # 設計 (Claude が工場カードを書き、人が approve / revise で返事する) と、
 # 実装 (承認のあと Claude が実装し、工場が検証コマンドを走らせ、App が PR を出す)、
-# レビュー (工場の PR は指摘を直してもう一度レビュー、人の PR には提案だけ) まで。判定と自動マージ (P3) はまだない。
+# レビュー (工場の PR は指摘を直してもう一度レビュー、人の PR には提案だけ)、
+# 判定 (工場の PR が条件をそろえたら、auto_merge.mode が on のときだけ自動マージ) まで。
 #
 # 権限の分け方: Claude が動くジョブ (design / build) は読み取りのトークンだけ。書き込みは別のジョブ
 # (design-write / build-write / review-write / fix-write) が Claude の出力を検証してから、App のトークンで行う。
@@ -392,6 +393,7 @@ jobs:
           BUILD_DIR: ${{ runner.temp }}/glaictory-build
           TARGET_DIR: target
           BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          ENTRY: ${{ needs.route.outputs.entry }}
           COMMITTER_NAME: ${{ steps.who.outputs.name }}
           COMMITTER_EMAIL: ${{ steps.who.outputs.email }}
         run: node src/cli-build.ts publish
@@ -703,6 +705,46 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           REASON: ${{ needs.fix.outputs.reason || '直しの準備で失敗した。Actions のログを見る' }}
         run: node src/cli-review.ts notice
+
+  # ---- 判定: 工場の PR のレビューが ✓ になったとき、または CI が終わったとき (App のトークン) ----
+  judge:
+    needs: [route, review, review-write]
+    if: >-
+      always() && needs.route.result == 'success' &&
+      (needs.route.outputs.entry == 'judge' ||
+       (needs.route.outputs.entry == 'review' && needs.review.outputs.mode == 'factory' && needs.review-write.outputs.next == 'done'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
+      NUMBER: ${{ needs.route.outputs.number }}
+      CONFIG_JSON: ${{ needs.route.outputs.config }}
+    steps:
+      # 権限を指定せず、インストールで許した分を全部もらう (Checks の読み取りを許していれば CI も見られる)
+      - name: App のトークンを作る (1 時間で切れる)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GLAICTORY_CLIENT_ID }}
+          private-key: ${{ secrets.GLAICTORY_APP_KEY }}
+      - name: 工場のコードを取る
+        if: env.HAS_APP == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2bo/glaictory
+          ref: ${{ inputs.glaictory_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.HAS_APP == 'true'
+        with:
+          node-version: 24
+      - name: 自動マージの判定
+        if: env.HAS_APP == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: node src/cli-judge.ts
 
   daily:
     needs: route

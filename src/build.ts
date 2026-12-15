@@ -126,6 +126,30 @@ function fence(s: string): string {
 
 export const PR_MARKER = '<!-- glaictory:pr -->';
 
+// PR の本文に隠して持つ、判定に使う値。直しのたびに検証の結果を書き換える
+export type PrMeta = { entry: 'build' | 'build-only'; verifyTotal: number; verifyFailed: number };
+const META_RE = /<!-- glaictory:meta (\{[^\n]*?\}) -->/;
+
+export function prMeta(body: string | null): PrMeta | null {
+  const m = META_RE.exec(body ?? '');
+  if (!m?.[1]) return null;
+  try {
+    const o = JSON.parse(m[1]) as Partial<PrMeta>;
+    return {
+      entry: o.entry === 'build-only' ? 'build-only' : 'build',
+      verifyTotal: Number(o.verifyTotal ?? 0),
+      verifyFailed: Number(o.verifyFailed ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function withPrMeta(body: string, meta: PrMeta): string {
+  const line = `<!-- glaictory:meta ${JSON.stringify(meta)} -->`;
+  return META_RE.test(body) ? body.replace(META_RE, line) : `${body}\n${line}`;
+}
+
 export function renderPrBody(o: {
   issue: number;
   result: BuildResult;
@@ -134,6 +158,7 @@ export function renderPrBody(o: {
   runUrl: string;
   files: number;
   stat: { added: number; removed: number };
+  entry?: 'build' | 'build-only';
 }): string {
   const r = o.result;
   const L: string[] = [PR_MARKER, `Closes #${o.issue}`, '', `> ${md(r.summary).replace(/\n+/g, ' ')}`, ''];
@@ -160,8 +185,16 @@ export function renderPrBody(o: {
 
   if (r.changes.length > 0) L.push('<details>', `<summary>変えたこと (${r.changes.length})</summary>`, '', ...r.changes.map((c) => `- ${md(c)}`), '', '</details>', '');
   if (r.notes.length > 0) L.push('### 気になったこと', '', ...r.notes.map((n) => `- ${md(n)}`), '');
-  L.push('<sub>glaictory が作った PR。マージするかは人が決める (自動マージはまだない)。</sub>');
-  return L.join('\n');
+  L.push(
+    o.entry === 'build-only'
+      ? '<sub>glaictory が作った PR (実装だけの依頼)。自動マージはしない。マージするかは人が決める。</sub>'
+      : '<sub>glaictory が作った PR。レビューのあと、工場が自動マージしてよいかを判定する。</sub>',
+  );
+  return withPrMeta(L.join('\n'), {
+    entry: o.entry ?? 'build',
+    verifyTotal: o.verify.length,
+    verifyFailed: o.verify.filter((v) => v.exit !== 0).length,
+  });
 }
 
 export function commitMessage(issue: number, title: string, r: BuildResult): string {

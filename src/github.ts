@@ -17,7 +17,14 @@ export type Pull = {
   head: { ref: string; sha?: string; repo?: { full_name: string } | null };
   base?: { ref: string };
   body: string | null;
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+  draft?: boolean;
+  mergeable?: boolean | null;
+  labels?: { name: string }[];
 };
+export type CiState = { name: string; state: 'success' | 'failure' | 'pending' };
 export type Review = { id: number; body: string | null; html_url?: string; user: { login: string; type: string }; commit_id?: string };
 export type PullComment = { id: number; body: string; pull_request_review_id: number | null; in_reply_to_id?: number; user: { login: string; type: string } };
 export type ReviewComment ={ path: string; line: number; start_line?: number; side: 'RIGHT'; start_side?: 'RIGHT'; body: string };
@@ -203,6 +210,61 @@ export class GitHub {
       }
     }
     return done;
+  }
+
+  // ---- 自動マージの判定と実行 ----
+
+  async pullFiles(n: number): Promise<string[]> {
+    const all: string[] = [];
+    for (let page = 1; page <= 30; page++) {
+      const got = await this.req<{ filename: string; previous_filename?: string }[]>('GET', `/repos/${this.repo}/pulls/${n}/files?per_page=100&page=${page}`);
+      for (const f of got) all.push(f.filename, ...(f.previous_filename ? [f.previous_filename] : []));
+      if (got.length < 100) break;
+    }
+    return [...new Set(all)];
+  }
+
+  async isPrivate(): Promise<boolean> {
+    return (await this.req<{ private: boolean }>('GET', `/repos/${this.repo}`)).private;
+  }
+
+  // コミットの状態 (statuses) を context ごとに最新だけ
+  async statuses(sha: string): Promise<{ context: string; state: string }[]> {
+    const r = await this.req<{ statuses: { context: string; state: string }[] }>('GET', `/repos/${this.repo}/commits/${sha}/status`);
+    return r.statuses;
+  }
+
+  // CI の結果: statuses と check runs。工場自身 (glaictory) のものは除く。check runs が読めなければ null
+  async ci(sha: string): Promise<CiState[] | null> {
+    const out: CiState[] = [];
+    for (const s of await this.statuses(sha)) {
+      if (s.context.startsWith('glaictory')) continue;
+      out.push({ name: s.context, state: s.state === 'success' ? 'success' : s.state === 'pending' ? 'pending' : 'failure' });
+    }
+    try {
+      const r = await this.req<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>('GET', `/repos/${this.repo}/commits/${sha}/check-runs?per_page=100`);
+      for (const c of r.check_runs) {
+        if (c.name.startsWith('glaictory')) continue;
+        const state = c.status !== 'completed' ? 'pending' : ['success', 'neutral', 'skipped'].includes(c.conclusion ?? '') ? 'success' : 'failure';
+        out.push({ name: c.name, state });
+      }
+    } catch (err) {
+      if (String(err).includes(' 403 ')) return null;
+      throw err;
+    }
+    return out;
+  }
+
+  mergePull(n: number, sha: string, title: string): Promise<{ merged: boolean; sha: string }> {
+    return this.req('PUT', `/repos/${this.repo}/pulls/${n}/merge`, { merge_method: 'squash', sha, commit_title: title });
+  }
+
+  async deleteBranch(ref: string): Promise<void> {
+    try {
+      await this.req('DELETE', `/repos/${this.repo}/git/refs/heads/${ref.split('/').map(encodeURIComponent).join('/')}`);
+    } catch (e) {
+      if (!String(e).includes(' 422 ') && !String(e).includes(' 404 ')) throw e;
+    }
   }
 
   // ラベル付きの開いている issue の数 (PR を除く)

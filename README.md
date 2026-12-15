@@ -8,14 +8,14 @@ GitHub の issue / PR にラベルを付けると、Claude Code が設計・実�
 
 読みは「グライクトリー」(GitHub + Claude + AI + factory)。
 
-## いまの状態: P2
+## いまの状態: P3 (判定は観察モード)
 
 | 段階 | 中身 | 状態 |
 |---|---|---|
 | P0 | 共通ワークフローの骨組み、イベントの振り分け、`glaictory install` | 済 |
 | P1 | 設計: issue に設計カードと図を書き、人の承認を待つ | 済 |
-| P2 | 実装とレビュー | **ここ** |
-| P3 | リスク判定と自動マージ (最初は記録だけ) | 未着手 |
+| P2 | 実装とレビュー | 済 |
+| P3 | リスク判定と自動マージ (最初は記録だけ) | **ここ** |
 | P4 | 複数の org、Claude Duet / Routines との連携 | 未着手 |
 | P5 | レビュー内容の学習 | 未着手 |
 
@@ -42,7 +42,14 @@ P1 で動くのは設計だけです。issue に `glaictory` を付けると、C
 - 工場の PR (`glaictory/` のブランチ) で must / should があれば、直し役が同じブランチを直して push し、もう一度レビューに回す。指摘ごとに「直した (コミット)」か「直さなかった (理由)」を行コメントに返信し、直したもののスレッドは閉じる。nit には「直していない」と返す。周回は `limits.review_rounds` (初期値 3) まで。終わったら issue に知らせる
 - 人の PR には提案だけ (`review.fix_human_prs: suggest`)。`glaictory:review-only` はどの PR でもレビューを書くだけ
 - 周回は App が PR に `glaictory:review` を付け直して回す。bot の操作で動くのは、この組み合わせ (工場のブランチ、review ラベル、同じリポジトリ) だけ
-- マージは人が決める (自動マージは P3)
+- マージは人が決める (自動マージは下の判定で、`auto_merge.mode: on` のときだけ)
+
+判定 (P3):
+
+- 工場の PR のレビューが ✓ になったとき、または CI (`workflow_run`) が終わったときに、自動マージしてよいかを判定して PR に書く (1 つのコメントを書き換える)
+- 条件は全部そろったときだけ ✓: 工場の PR、設計から承認された実装 (`build-only` は除く)、大きさが `auto_merge.sizes`、変更の行数とファイル数が上限以内 (private は `private_repos` の上限)、`deny_paths` に触れない、`glaictory/review` が ✓、検証コマンドが全部通った、CI が全部 ✓ (`checks` を書けばその名前)、下書きでない、競合なし、`glaictory:hold` が付いていない
+- 分からないことはマージしない側に倒す。CI を読むには App に **Checks: Read** の権限が要る (なければ「CI を読めなかった」でマージしない)
+- `auto_merge.mode`: `observe` (初期値) は判定を書くだけ、`on` は squash でマージしてブランチを消す、`off` は判定もしない
 
 ## 入口
 

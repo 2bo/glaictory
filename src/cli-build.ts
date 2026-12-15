@@ -149,6 +149,7 @@ export type PublishInput = {
   cwd: string; // 対象リポジトリの作業ツリー (既定ブランチ、push できる)
   base: string; // 既定ブランチ名
   committer: { name: string; email: string };
+  entry?: 'build' | 'build-only';
 };
 
 export async function publish(e: Env, gh: GitHub, p: PublishInput): Promise<string | null> {
@@ -185,7 +186,16 @@ export async function publish(e: Env, gh: GitHub, p: PublishInput): Promise<stri
   commitPatch({ cwd: p.cwd, branch, from: `origin/${p.base}`, patch: p.patch, message: commitMessage(e.number, issue.title, result), committer: p.committer, force: true });
 
   const card = findCard(await gh.comments(e.number))?.data ?? null;
-  const body = renderPrBody({ issue: e.number, result, verify: p.verify, card, runUrl: p.runUrl, files: new Set(files).size, stat: patchStat(p.patch) });
+  const body = renderPrBody({
+    issue: e.number,
+    result,
+    verify: p.verify,
+    card,
+    runUrl: p.runUrl,
+    files: new Set(files).size,
+    stat: patchStat(p.patch),
+    entry: p.entry,
+  });
   const existing = await gh.openPull(branch);
   const title = clean(issue.title, 200);
   const pr = existing ? await gh.updatePull(existing.number, { title, body }) : await gh.createPull({ title, head: branch, base: p.base, body });
@@ -245,6 +255,7 @@ async function main(): Promise<void> {
       why: process.env.CLAUDE_ERROR ?? '',
       cwd: process.env.TARGET_DIR ?? 'target',
       base: process.env.BASE_BRANCH ?? 'main',
+      entry: process.env.ENTRY === 'build-only' ? 'build-only' : 'build',
       committer: {
         name: process.env.COMMITTER_NAME || 'glaictory[bot]',
         email: process.env.COMMITTER_EMAIL || 'glaictory[bot]@users.noreply.github.com',

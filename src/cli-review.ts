@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type VerifyResult } from './build.ts';
+import { prMeta, withPrMeta } from './build.ts';
 import { commitPatch, patchProblem } from './cli-build.ts';
 import { type Env, env, findCard, setOutput } from './cli-design.ts';
 import type { Config } from './config.ts';
@@ -327,6 +328,10 @@ export async function fixPublish(
   }
   await gh.minimizeFailures(e.number);
   const failed = p.verify.filter((v) => v.exit !== 0);
+  const meta = prMeta(pr.body);
+  if (meta && p.verify.length > 0) {
+    await gh.updatePull(e.number, { body: withPrMeta(pr.body ?? '', { ...meta, verifyTotal: p.verify.length, verifyFailed: failed.length }) });
+  }
   const verdict = p.verify.length === 0
     ? ''
     : failed.length === 0
