@@ -113,8 +113,10 @@ export function needsFix(r: ReviewResult): boolean {
   return r.findings.some((f) => f.severity !== 'nit');
 }
 
-function commentBody(f: Finding, withSuggestion: boolean): string {
-  const L = [`**${SEV[f.severity]}: ${md(f.title)}**`];
+export const FINDING_MARKER_RE = /<!-- glaictory:finding (\d+) -->/;
+
+function commentBody(f: Finding, withSuggestion: boolean, id: number): string {
+  const L = [`<!-- glaictory:finding ${id} -->`, `**F${id} ${SEV[f.severity]}: ${md(f.title)}**`];
   if (f.body) L.push('', md(f.body));
   if (withSuggestion && f.suggestion !== '') L.push('', '```suggestion', f.suggestion.replace(/\n$/, ''), '```');
   return L.join('\n');
@@ -130,15 +132,16 @@ export function renderReview(
   o: { round: number; maxRounds: number; lines: Map<string, Set<number>>; next: 'fix' | 'limit' | 'human' | 'done' | 'only' },
 ): Rendered {
   const comments: Rendered['comments'] = [];
-  const outside: Finding[] = [];
-  for (const f of r.findings) {
+  const outside: (Finding & { id: number })[] = [];
+  for (const [i, f] of r.findings.entries()) {
+    const id = i + 1;
     const set = o.lines.get(f.path);
     const lines = f.end_line > 0 ? range(f.line, f.end_line) : [f.line];
     if (!set || f.line === 0 || !lines.every((n) => set.has(n))) {
-      outside.push(f);
+      outside.push({ ...f, id });
       continue;
     }
-    const c: Rendered['comments'][number] = { path: f.path, line: f.end_line || f.line, side: 'RIGHT', body: commentBody(f, true) };
+    const c: Rendered['comments'][number] = { path: f.path, line: f.end_line || f.line, side: 'RIGHT', body: commentBody(f, true, id) };
     if (f.end_line > 0) {
       c.start_line = f.line;
       c.start_side = 'RIGHT';
@@ -157,14 +160,14 @@ export function renderReview(
   ];
   if (outside.length > 0) {
     L.push('**差分の外への指摘**', '');
-    for (const f of outside) L.push(`- \`${f.path.replace(/`/g, '')}${f.line ? `:${f.line}` : ''}\` ${SEV[f.severity]}: ${md(f.title)}${f.body ? ` — ${md(f.body)}` : ''}`);
+    for (const f of outside) L.push(`- F${f.id} \`${f.path.replace(/`/g, '')}${f.line ? `:${f.line}` : ''}\` ${SEV[f.severity]}: ${md(f.title)}${f.body ? ` — ${md(f.body)}` : ''}`);
     L.push('');
   }
   const NEXT = {
     fix: '工場の直し役が must / should を直して、もう一度レビューに回す。',
     limit: `レビューの周回の上限 (${o.maxRounds}) に来たので、工場はここで止める。残りは人が見て決める。`,
     human: '人の PR なので、提案だけ。直すかどうかは作者が決める。',
-    done: '直すべき指摘はない。マージするかは人が決める。',
+    done: '直すべき指摘はない (nit は直さずに残す)。マージするかは人が決める。',
     only: 'レビューだけの依頼なので、工場は直さない。',
   } as const;
   L.push(`<sub>${NEXT[o.next]}</sub>`);
@@ -189,12 +192,66 @@ export function roundsSoFar(reviews: { body: string | null; user: { type: string
 // 直し役に渡す指摘 (nit は渡さない)
 export function fixTask(r: ReviewResult): string {
   const L = ['# 直してほしい指摘 (工場のレビュー役から)', ''];
-  r.findings
-    .filter((f) => f.severity !== 'nit')
-    .forEach((f, i) => {
-      L.push(`## ${i + 1}. [${f.severity}] ${f.title}`, '', `場所: \`${f.path}${f.line ? `:${f.line}${f.end_line ? `-${f.end_line}` : ''}` : ''}\``, '');
+  r.findings.forEach((f, i) => {
+      if (f.severity === 'nit') return;
+      L.push(`## F${i + 1} [${f.severity}] ${f.title}`, '', `場所: \`${f.path}${f.line ? `:${f.line}${f.end_line ? `-${f.end_line}` : ''}` : ''}\``, '');
       if (f.body) L.push(f.body, '');
       if (f.suggestion) L.push('提案:', '', '```', f.suggestion, '```', '');
     });
   return L.join('\n');
+}
+
+// 直し役の報告: 指摘ごとに、直したか、直さなかったか (理由つき)
+export type FixResponse = { id: number; status: 'fixed' | 'not_fixed'; note: string };
+export type FixResult = { summary: string; changes: string[]; responses: FixResponse[]; notes: string[]; blocked: string };
+
+export const FIX_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'changes', 'responses', 'notes', 'blocked'],
+  properties: {
+    summary: { type: 'string' },
+    changes: { type: 'array', items: { type: 'string' } },
+    responses: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'status', 'note'],
+        properties: {
+          id: { type: 'integer' },
+          status: { type: 'string', enum: ['fixed', 'not_fixed'] },
+          note: { type: 'string' },
+        },
+      },
+    },
+    notes: { type: 'array', items: { type: 'string' } },
+    blocked: { type: 'string' },
+  },
+} as const;
+
+export function validateFix(raw: unknown): FixResult {
+  const o = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+  if (!o || typeof o !== 'object') throw new Error('直し役の報告が JSON のオブジェクトではない');
+  const list = (v: unknown, max: number, len: number) =>
+    (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []).map((x) => clean(x, len)).filter((x) => x !== '').slice(0, max);
+  const responses = (Array.isArray(o.responses) ? o.responses : []).slice(0, MAX_FINDINGS).flatMap((x): FixResponse[] => {
+    const r = x as Record<string, unknown>;
+    if (typeof r.id !== 'number' || !Number.isInteger(r.id) || r.id < 1) return [];
+    return [{ id: r.id, status: r.status === 'fixed' ? 'fixed' : 'not_fixed', note: clean(String(r.note ?? ''), 400) }];
+  });
+  return { summary: clean(String(o.summary ?? ''), 600), changes: list(o.changes, 15, 200), responses, notes: list(o.notes, 8, 300), blocked: clean(String(o.blocked ?? ''), 500) };
+}
+
+// 行コメントへの返信の文
+export function replyBody(r: FixResponse | undefined, severity: Severity | undefined, sha: string): string {
+  const at = sha ? ` (${sha.slice(0, 7)})` : '';
+  if (!r) {
+    return severity === 'nit'
+      ? 'glaictory: nit なので、今回は直していない。直すかは人が決める。'
+      : 'glaictory: 直し役から、この指摘への報告がなかった。人が確かめてほしい。';
+  }
+  return r.status === 'fixed'
+    ? `glaictory: ✅ 直した${at}。${r.note ? md(r.note) : ''}`
+    : `glaictory: ↩️ 直さなかった。${r.note ? `理由: ${md(r.note)}` : '理由の報告なし。'}`;
 }

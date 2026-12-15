@@ -39,7 +39,7 @@ P1 で動くのは設計だけです。issue に `glaictory` を付けると、C
 
 - レビュー役 (Claude、初期値は opus) は Read / Glob / Grep だけで差分を読み、指摘を JSON で返す。工場が検証して PR のレビュー (COMMENT) として書く。承認も変更要求もしない
 - 指摘は行ごとのコメントにし、置き換えで直せるものは GitHub の提案 (suggestion) にする。差分の外の行への指摘は本文に回す
-- 工場の PR (`glaictory/` のブランチ) で must / should があれば、直し役が同じブランチを直して push し、もう一度レビューに回す。周回は `limits.review_rounds` (初期値 3) まで。終わったら issue に知らせる
+- 工場の PR (`glaictory/` のブランチ) で must / should があれば、直し役が同じブランチを直して push し、もう一度レビューに回す。指摘ごとに「直した (コミット)」か「直さなかった (理由)」を行コメントに返信し、直したもののスレッドは閉じる。nit には「直していない」と返す。周回は `limits.review_rounds` (初期値 3) まで。終わったら issue に知らせる
 - 人の PR には提案だけ (`review.fix_human_prs: suggest`)。`glaictory:review-only` はどの PR でもレビューを書くだけ
 - 周回は App が PR に `glaictory:review` を付け直して回す。bot の操作で動くのは、この組み合わせ (工場のブランチ、review ラベル、同じリポジトリ) だけ
 - マージは人が決める (自動マージは P3)

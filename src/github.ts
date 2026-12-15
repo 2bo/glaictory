@@ -13,7 +13,8 @@ export type Pull = {
   body: string | null;
 };
 export type Review = { id: number; body: string | null; html_url?: string; user: { login: string; type: string }; commit_id?: string };
-export type ReviewComment = { path: string; line: number; start_line?: number; side: 'RIGHT'; start_side?: 'RIGHT'; body: string };
+export type PullComment = { id: number; body: string; pull_request_review_id: number | null; in_reply_to_id?: number; user: { login: string; type: string } };
+export type ReviewComment ={ path: string; line: number; start_line?: number; side: 'RIGHT'; start_side?: 'RIGHT'; body: string };
 export type IssueArtifact ={ number: number; name: string; type: string; html_url: string };
 
 export type Issue = {
@@ -132,6 +133,45 @@ export class GitHub {
 
   async reviews(n: number): Promise<Review[]> {
     return this.req('GET', `/repos/${this.repo}/pulls/${n}/reviews?per_page=100`);
+  }
+
+  // PR の行コメント (レビューのコメントの全部)
+  async reviewComments(n: number): Promise<PullComment[]> {
+    const all: PullComment[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const got = await this.req<PullComment[]>('GET', `/repos/${this.repo}/pulls/${n}/comments?per_page=100&page=${page}`);
+      all.push(...got);
+      if (got.length < 100) break;
+    }
+    return all;
+  }
+
+  replyToReviewComment(n: number, commentId: number, body: string): Promise<PullComment> {
+    return this.req('POST', `/repos/${this.repo}/pulls/${n}/comments/${commentId}/replies`, { body });
+  }
+
+  async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    const r = await this.req<{ data?: T; errors?: { message: string }[] }>('POST', '/graphql', { query, variables });
+    if (r.errors?.length) throw new Error(`GraphQL: ${r.errors.map((e) => e.message).join('; ').slice(0, 300)}`);
+    return r.data as T;
+  }
+
+  // 行コメントのスレッドを閉じる (直した指摘)。スレッドの最初のコメントの番号で探す
+  async resolveThreads(n: number, firstCommentIds: number[]): Promise<number> {
+    if (firstCommentIds.length === 0) return 0;
+    const [owner, name] = this.repo.split('/');
+    const d = await this.graphql<{ repository: { pullRequest: { reviewThreads: { nodes: { id: string; isResolved: boolean; comments: { nodes: { databaseId: number }[] } }[] } } } }>(
+      'query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100){nodes{id isResolved comments(first:1){nodes{databaseId}}}}}}}',
+      { o: owner, n: name, p: n },
+    );
+    let done = 0;
+    for (const t of d.repository.pullRequest.reviewThreads.nodes) {
+      const first = t.comments.nodes[0]?.databaseId;
+      if (t.isResolved || first === undefined || !firstCommentIds.includes(first)) continue;
+      await this.graphql('mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{id}}}', { t: t.id });
+      done++;
+    }
+    return done;
   }
 
   // event は COMMENT だけ使う (工場は承認も変更要求もしない。マージを止める・通すのは人と判定の仕事)

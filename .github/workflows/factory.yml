@@ -687,6 +687,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           BUILD_JSON: ${{ needs.fix.outputs.result }}
+          REVIEW_JSON: ${{ needs.review.outputs.review }}
           CLAUDE_ERROR: ${{ needs.fix.outputs.error }}
           BUILD_DIR: ${{ runner.temp }}/glaictory-build
           TARGET_DIR: target

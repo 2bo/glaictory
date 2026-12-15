@@ -8,12 +8,26 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type VerifyResult } from './build.ts';
-import { claudeArgs as buildArgs, commitPatch, patchProblem } from './cli-build.ts';
+import { commitPatch, patchProblem } from './cli-build.ts';
 import { type Env, env, findCard, setOutput } from './cli-design.ts';
 import type { Config } from './config.ts';
 import { type CardData, clean, NEEDS_YOU, renderCard } from './design.ts';
 import { GitHub, type Pull } from './github.ts';
-import { fixTask, diffRightLines, needsFix, renderReview, REVIEW_SCHEMA, type ReviewResult, roundsSoFar, validateReview } from './review.ts';
+import {
+  diffRightLines,
+  FINDING_MARKER_RE,
+  FIX_SCHEMA,
+  type FixResult,
+  fixTask,
+  needsFix,
+  renderReview,
+  replyBody,
+  REVIEW_SCHEMA,
+  type ReviewResult,
+  roundsSoFar,
+  validateFix,
+  validateReview,
+} from './review.ts';
 import { BRANCH_PREFIX } from './route.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -166,52 +180,142 @@ export async function fixPrepare(e: Env, gh: GitHub, reviewJson: string): Promis
 }
 
 export function fixArgs(config: Config): string {
-  return buildArgs(config).replace('--max-turns 120', '--max-turns 60');
+  const schema = JSON.stringify(FIX_SCHEMA);
+  if (schema.includes("'")) throw new Error('スキーマに単引用符がある');
+  return [
+    `--model ${config.models.build}`,
+    '--max-turns 60',
+    '--allowedTools Read,Glob,Grep,Edit,Write,MultiEdit,Bash',
+    '--disallowedTools WebFetch,WebSearch,NotebookEdit',
+    `--json-schema '${schema}'`,
+  ].join(' ');
 }
 
 // ---- fix-publish ----
 
+// この周のレビューの行コメントに、指摘ごとの対応 (直した / 直さなかった) を返信する。直したものはスレッドを閉じる
+export async function replyToFindings(
+  gh: GitHub,
+  pr: number,
+  round: number,
+  review: ReviewResult | null,
+  fix: FixResult,
+  sha: string,
+): Promise<{ replied: number; resolved: number; unplaced: string[] }> {
+  const reviews = await gh.reviews(pr);
+  const mine = reviews.find((r) => r.user.type === 'Bot' && (r.body ?? '').includes(`<!-- glaictory:review round=${round} -->`));
+  const comments = mine ? (await gh.reviewComments(pr)).filter((c) => c.pull_request_review_id === mine.id && !c.in_reply_to_id) : [];
+  const byId = new Map<number, number>();
+  for (const c of comments) {
+    const m = FINDING_MARKER_RE.exec(c.body);
+    if (m) byId.set(Number(m[1]), c.id);
+  }
+  let replied = 0;
+  const fixedComments: number[] = [];
+  const unplaced: string[] = [];
+  const ids = new Set<number>([...byId.keys(), ...fix.responses.map((r) => r.id)]);
+  for (const id of [...ids].sort((a, b) => a - b)) {
+    const resp = fix.responses.find((r) => r.id === id);
+    const sev = review?.findings[id - 1]?.severity;
+    const text = replyBody(resp, sev, sha);
+    const cid = byId.get(id);
+    if (cid === undefined) {
+      unplaced.push(`- F${id}: ${text.replace(/^glaictory: /, '')}`);
+      continue;
+    }
+    await gh.replyToReviewComment(pr, cid, text);
+    replied++;
+    if (resp?.status === 'fixed') fixedComments.push(cid);
+  }
+  let resolved = 0;
+  try {
+    resolved = await gh.resolveThreads(pr, fixedComments);
+  } catch (err) {
+    console.warn(`スレッドを閉じられなかった: ${err instanceof Error ? err.message : err}`);
+  }
+  return { replied, resolved, unplaced };
+}
+
 export async function fixPublish(
   e: Env,
   gh: GitHub,
-  p: { resultJson: string; patch: string; verify: VerifyResult[]; runUrl: string; why: string; cwd: string; committer: { name: string; email: string } },
+  p: {
+    resultJson: string;
+    reviewJson: string;
+    patch: string;
+    verify: VerifyResult[];
+    runUrl: string;
+    why: string;
+    cwd: string;
+    committer: { name: string; email: string };
+  },
 ): Promise<boolean> {
   const log = p.runUrl ? ` ログ: ${p.runUrl}` : '';
   const pr = await gh.pull(e.number);
   const issue = issueOf(pr);
-  const stopHere = async (msg: string) => {
-    await gh.comment(e.number, `glaictory: ${msg}${log}`);
+  const round = roundsSoFar(await gh.reviews(e.number));
+  let review: ReviewResult | null = null;
+  try {
+    review = validateReview(p.reviewJson);
+  } catch {
+    review = null;
+  }
+  const stopHere = async (msg: string, fix?: FixResult) => {
+    // 直さなかったときも、指摘ごとの理由は行コメントに返す
+    let extra = '';
+    if (fix) {
+      const r = await replyToFindings(gh, e.number, round, review, fix, '');
+      if (r.unplaced.length > 0) extra = `\n\n${r.unplaced.join('\n')}`;
+    }
+    await gh.comment(e.number, `glaictory: ${msg}${extra}${log}`);
     if (issue !== null) await gh.addLabels(issue, [NEEDS_YOU]);
     return false;
   };
   if (p.resultJson.trim() === '') return stopHere('直し役が結果を返さなかった。`glaictory:review` を付け直すとやり直せる。');
-  let summary = '';
+  let fix: FixResult;
   try {
-    summary = clean(String((JSON.parse(p.resultJson) as { summary?: unknown }).summary ?? ''), 600);
+    fix = validateFix(p.resultJson);
   } catch {
     return stopHere('直し役の報告が読めなかった。');
   }
-  if (p.patch.trim() === '') return stopHere(`直し役はファイルを変えなかった。指摘は人が判断する。${summary ? `\n\n直し役の説明: ${summary}` : ''}`);
+  if (p.patch.trim() === '') {
+    return stopHere(
+      `直し役はファイルを変えなかった。指摘ごとの理由は行コメントに返した。直すかは人が判断する。${fix.summary ? `\n\n直し役の説明: ${fix.summary}` : ''}`,
+      fix,
+    );
+  }
   const problem = patchProblem(p.patch);
   if (problem) return stopHere(`直し役が${problem}ので、push しなかった。`);
 
-  const round = roundsSoFar(await gh.reviews(e.number));
   commitPatch({
     cwd: p.cwd,
     branch: pr.head.ref,
     from: 'HEAD',
     patch: p.patch,
-    message: `レビューの指摘を直す (${round} 周目)\n\n${summary}\n`,
+    message: `レビューの指摘を直す (${round} 周目)\n\n${fix.summary}\n`,
     committer: p.committer,
     force: false,
   });
+  const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: p.cwd, encoding: 'utf8' }).stdout.trim();
+  const r = await replyToFindings(gh, e.number, round, review, fix, sha);
   const failed = p.verify.filter((v) => v.exit !== 0);
   const verdict = p.verify.length === 0
     ? ''
     : failed.length === 0
       ? `検証コマンドは ${p.verify.length} 本すべて通った。`
       : `検証コマンドが ${failed.length} 本通らなかった: ${failed.map((v) => `\`${v.command.replace(/`/g, '')}\``).join(', ')}。`;
-  await gh.comment(e.number, `glaictory: レビュー (${round} 周目) の指摘を直して push した。${verdict}\n\n> ${summary.replace(/\n+/g, ' ')}\n\nもう一度レビューに回す。${log}`);
+  const fixedN = fix.responses.filter((x) => x.status === 'fixed').length;
+  const notN = fix.responses.filter((x) => x.status === 'not_fixed').length;
+  const L = [
+    `glaictory: レビュー (${round} 周目) の指摘に対応して push した (${sha.slice(0, 7)})。直した ${fixedN} 個、直さなかった ${notN} 個。${verdict}`,
+    '',
+    `> ${fix.summary.replace(/\n+/g, ' ')}`,
+    '',
+    `指摘ごとの対応は行コメントに返信した (${r.replied} 件。直したもののスレッドは閉じた: ${r.resolved} 件)。`,
+  ];
+  if (r.unplaced.length > 0) L.push('', '差分の外の指摘:', ...r.unplaced);
+  L.push('', `もう一度レビューに回す。${log}`);
+  await gh.comment(e.number, L.join('\n'));
   await gh.removeLabel(e.number, e.config.labels.review);
   await gh.addLabels(e.number, [e.config.labels.review]);
   return true;
@@ -265,6 +369,7 @@ async function main(): Promise<void> {
     const verifyRaw = read('verify-result.json');
     await fixPublish(e, gh, {
       resultJson: process.env.BUILD_JSON ?? '',
+      reviewJson: process.env.REVIEW_JSON ?? '',
       patch: read('change.patch'),
       verify: verifyRaw ? (JSON.parse(verifyRaw) as VerifyResult[]) : [],
       runUrl,

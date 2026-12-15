@@ -101,6 +101,8 @@ function fake(pr: Pull, reviews: Review[] = []) {
   const calls: { method: string; path: string; body?: Record<string, unknown> }[] = [];
   const comments: Record<number, Comment[]> = { 3: [{ id: 1, body: renderCard(card), user: { login: 'glaictory[bot]', type: 'Bot' } }], [pr.number]: [] };
   let failLines = false;
+  const prComments: { id: number; body: string; pull_request_review_id: number | null; in_reply_to_id?: number; user: { login: string; type: string } }[] = [];
+  const resolved: string[] = [];
   const f = (async (url: string, init?: { method?: string; body?: string }) => {
     const method = init?.method ?? 'GET';
     const path = String(url).replace('https://api.github.com', '');
@@ -108,6 +110,20 @@ function fake(pr: Pull, reviews: Review[] = []) {
     calls.push({ method, path, body });
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
     if (method === 'GET' && /\/pulls\/\d+$/.test(path)) return json(pr);
+    if (method === 'GET' && /\/pulls\/\d+\/comments/.test(path)) return json(prComments);
+    if (method === 'POST' && path.endsWith('/replies')) {
+      const c = { id: 900 + calls.length, body: body.body, pull_request_review_id: null, in_reply_to_id: Number(path.split('/').at(-2)), user: { login: 'glaictory[bot]', type: 'Bot' } };
+      prComments.push(c);
+      return json(c, 201);
+    }
+    if (method === 'POST' && path === '/graphql') {
+      if (String(body.query).includes('resolveReviewThread')) {
+        resolved.push(body.variables.t);
+        return json({ data: { resolveReviewThread: { thread: { id: body.variables.t } } } });
+      }
+      const nodes = prComments.filter((c) => !c.in_reply_to_id).map((c) => ({ id: `T${c.id}`, isResolved: false, comments: { nodes: [{ databaseId: c.id }] } }));
+      return json({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } });
+    }
     if (method === 'GET' && path.includes('/reviews')) return json(reviews);
     if (method === 'POST' && path.endsWith('/reviews')) {
       if (failLines && body.comments.length > 0) return json({ message: 'Unprocessable' }, 422);
@@ -126,7 +142,7 @@ function fake(pr: Pull, reviews: Review[] = []) {
     if (method === 'DELETE') return new Response(null, { status: 204 });
     return json({ message: 'not found' }, 404);
   }) as typeof fetch;
-  return { gh: new GitHub('t', 'alice/app', f), calls, comments, reviews, failLines: () => { failLines = true; } };
+  return { gh: new GitHub('t', 'alice/app', f), calls, comments, reviews, prComments, resolved, failLines: () => { failLines = true; } };
 }
 
 const env = (n: number): Env => ({ repo: 'alice/app', number: n, token: 't', config: DEFAULT_CONFIG, actor: 'alice', commentBody: '' });
@@ -208,9 +224,19 @@ test('fix: 指摘と設計を渡し、直しを工場のブランチに積んで
   process.chdir(r.w);
   try {
     const f = fake(pull(r.sha), [{ id: 1, body: '<!-- glaictory:review round=1 -->', user: { login: 'glaictory[bot]', type: 'Bot' } }]);
-    const review = JSON.stringify({ summary: 's', findings: [finding({ path: 'a.txt', line: 1, title: '句点がない' })] });
+    const findings = [
+      finding({ path: 'a.txt', line: 1, title: '句点がない' }),
+      finding({ path: 'a.txt', line: 1, severity: 'should', title: '敬体にする' }),
+      finding({ path: 'a.txt', line: 1, severity: 'nit', title: 'こまかい' }),
+      finding({ path: 'b.txt', line: 9, severity: 'should', title: '差分の外' }),
+    ];
+    const review = JSON.stringify({ summary: 's', findings });
+    // 1 周目のレビューの行コメント (差分の中の 3 つ)。F4 は本文に回った
+    for (const id of [1, 2, 3]) f.prComments.push({ id: 10 + id, body: `<!-- glaictory:finding ${id} -->\n**F${id}**`, pull_request_review_id: 1, user: { login: 'glaictory[bot]', type: 'Bot' } });
     assert.equal((await fixPrepare(env(4), f.gh, review)).proceed, true);
-    assert.match(readFileSync('.glaictory-run/task.md', 'utf8'), /句点がない[\s\S]*もとの設計/);
+    const task = readFileSync('.glaictory-run/task.md', 'utf8');
+    assert.match(task, /F1 \[must\] 句点がない[\s\S]*F2 \[should\][\s\S]*F4 \[should\][\s\S]*もとの設計/);
+    assert.ok(!task.includes('こまかい'), 'nit は渡さない');
     assert.equal((await fixPrepare(env(4), fake(pull(r.sha, 'feature/x')).gh, review)).proceed, false);
 
     // 直し役の変更をパッチにする
@@ -222,14 +248,39 @@ test('fix: 指摘と設計を渡し、直しを工場のブランチに積んで
     const target = join(r.root, 'target');
     r.sh(r.root, 'clone', '-q', '-b', 'glaictory/issue-3', r.remote, target);
     const committer = { name: 'glaictory[bot]', email: '1+glaictory[bot]@users.noreply.github.com' };
-    const ok = await fixPublish(env(4), f.gh, { resultJson: JSON.stringify({ summary: '句点を足した' }), patch, verify: [], runUrl: '', why: '', cwd: target, committer });
+    const report = {
+      summary: '句点を足した',
+      changes: ['F1 句点を足した'],
+      responses: [
+        { id: 1, status: 'fixed', note: '句点を足した' },
+        { id: 2, status: 'not_fixed', note: '常体はこのリポジトリの作法' },
+        { id: 4, status: 'not_fixed', note: 'この PR の範囲外' },
+      ],
+      notes: [],
+      blocked: '',
+    };
+    const base = { reviewJson: review, verify: [], runUrl: '', why: '', cwd: target, committer };
+    const ok = await fixPublish(env(4), f.gh, { ...base, resultJson: JSON.stringify(report), patch });
     assert.equal(ok, true);
     assert.equal(r.sh(r.root, '--git-dir', r.remote, 'show', 'glaictory/issue-3:a.txt'), 'こんにちは。\n');
     assert.match(r.sh(r.root, '--git-dir', r.remote, 'log', '--format=%s', 'glaictory/issue-3'), /^レビューの指摘を直す \(1 周目\)\nchange\ninit/);
+    // 行コメントへの返信: 直した / 直さなかった (理由) / nit
+    const replies = f.prComments.filter((c) => c.in_reply_to_id);
+    assert.deepEqual(replies.map((c) => c.in_reply_to_id), [11, 12, 13]);
+    assert.match(replies[0]?.body ?? '', /✅ 直した \([0-9a-f]{7}\)。句点を足した/);
+    assert.match(replies[1]?.body ?? '', /↩️ 直さなかった。理由: 常体はこのリポジトリの作法/);
+    assert.match(replies[2]?.body ?? '', /nit なので、今回は直していない/);
+    assert.deepEqual(f.resolved, ['T11'], '直したものだけスレッドを閉じる');
+    const summary = f.comments[4]?.at(-1)?.body ?? '';
+    assert.match(summary, /直した 1 個、直さなかった 2 個/);
+    assert.match(summary, /差分の外の指摘:\n- F4: ↩️ 直さなかった。理由: この PR の範囲外/);
     assert.ok(f.calls.some((c) => c.method === 'POST' && c.path.endsWith('/issues/4/labels')));
-    // 変更なしなら push せず issue に知らせる
-    assert.equal(await fixPublish(env(4), f.gh, { resultJson: JSON.stringify({ summary: '直す所なし' }), patch: '', verify: [], runUrl: '', why: '', cwd: target, committer }), false);
+    // 変更なしなら push せず、理由は行コメントに返して issue に知らせる
+    const before = f.prComments.length;
+    const none = { ...report, responses: [{ id: 1, status: 'not_fixed', note: '指摘が誤り' }] };
+    assert.equal(await fixPublish(env(4), f.gh, { ...base, resultJson: JSON.stringify(none), patch: '' }), false);
     assert.match(f.comments[4]?.at(-1)?.body ?? '', /変えなかった/);
+    assert.ok(f.prComments.slice(before).some((c) => /理由: 指摘が誤り/.test(c.body)));
   } finally {
     process.chdir(cwd);
   }
