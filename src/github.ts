@@ -1,7 +1,13 @@
 // GitHub REST API の小さなクライアント。テストでは fetch を差し替える。
 export type Fetch = typeof fetch;
 
-export type Comment = { id: number; body: string; html_url?: string; user: { login: string; type: string } };
+export type Comment = { id: number; node_id?: string; body: string; html_url?: string; user: { login: string; type: string } };
+
+// 工場の失敗の知らせ (目印つき、または目印を付ける前の版の文)
+export const FAILED_MARKER = '<!-- glaictory:failed -->';
+export function isFailureNotice(body: string): boolean {
+  return body.includes(FAILED_MARKER) || /^glaictory: .*(結果を返さなかった|読めなかった|準備で失敗した)/.test(body);
+}
 export type Pull = {
   number: number;
   html_url: string;
@@ -174,9 +180,29 @@ export class GitHub {
     return done;
   }
 
-  // event は COMMENT だけ使う (工場は承認も変更要求もしない。マージを止める・通すのは人と判定の仕事)
-  createReview(n: number, r: { commit_id: string; body: string; comments: ReviewComment[] }): Promise<Review> {
-    return this.req('POST', `/repos/${this.repo}/pulls/${n}/reviews`, { ...r, event: 'COMMENT' });
+  // 工場は変更要求をしない。承認 (APPROVE) は人の PR で直すべき指摘がないときだけ (自分の PR は承認できない)
+  createReview(n: number, r: { commit_id: string; body: string; comments: ReviewComment[]; event?: 'COMMENT' | 'APPROVE' }): Promise<Review> {
+    return this.req('POST', `/repos/${this.repo}/pulls/${n}/reviews`, { ...r, event: r.event ?? 'COMMENT' });
+  }
+
+  // コミットの状態 (PR のチェック欄に出る)。工場の PR のレビュー結果を glaictory/review として付ける
+  setStatus(sha: string, s: { state: 'pending' | 'success' | 'failure' | 'error'; description: string; target_url?: string; context?: string }): Promise<unknown> {
+    return this.req('POST', `/repos/${this.repo}/statuses/${sha}`, { context: 'glaictory/review', ...s, description: s.description.slice(0, 140) });
+  }
+
+  // 工場の古い失敗の知らせを「古い (outdated)」として折りたたむ。やり直しが成功したときに呼ぶ
+  async minimizeFailures(n: number): Promise<number> {
+    let done = 0;
+    for (const c of await this.comments(n)) {
+      if (c.user.type !== 'Bot' || !c.node_id || !isFailureNotice(c.body)) continue;
+      try {
+        await this.graphql('mutation($id:ID!){minimizeComment(input:{subjectId:$id,classifier:OUTDATED}){minimizedComment{isMinimized}}}', { id: c.node_id });
+        done++;
+      } catch (err) {
+        console.warn(`折りたためなかった: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+    return done;
   }
 
   // ラベル付きの開いている issue の数 (PR を除く)

@@ -198,6 +198,13 @@ export async function publish(e: Env, gh: GitHub, p: PublishInput): Promise<stri
   const crit = unmet > 0 ? `。満たせたか分からない受け入れ条件が ${unmet} 個ある` : '';
   await gh.comment(e.number, `glaictory: 実装して PR を出した → ${pr.html_url}\n\n${verdict}${crit}。続けて工場がレビューする。${blocked}`);
   await gh.addLabels(e.number, [NEEDS_YOU]);
+  const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: p.cwd, encoding: 'utf8' }).stdout.trim();
+  try {
+    if (sha) await gh.setStatus(sha, { state: 'pending', description: '工場のレビュー待ち' });
+  } catch (err) {
+    console.warn(`チェックを付けられなかった: ${err instanceof Error ? err.message : err}`);
+  }
+  await gh.minimizeFailures(e.number);
   // レビューに回す: App が review ラベルを付けると、工場の PR に限って次の実行が始まる
   await gh.removeLabel(pr.number, e.config.labels.review);
   await gh.addLabels(pr.number, [e.config.labels.review]);

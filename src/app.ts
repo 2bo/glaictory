@@ -26,7 +26,7 @@ export function manifest(name: string, redirectUrl: string): Record<string, unkn
     hook_attributes: { url: HOME, active: false },
     redirect_url: redirectUrl,
     public: false,
-    default_permissions: { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' },
+    default_permissions: { contents: 'write', pull_requests: 'write', issues: 'write', statuses: 'write', metadata: 'read' },
     default_events: [],
   };
 }

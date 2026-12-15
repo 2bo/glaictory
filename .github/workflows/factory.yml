@@ -343,6 +343,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
+          permission-statuses: write
       - name: 工場のコードを取る
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -498,6 +499,7 @@ jobs:
           private-key: ${{ secrets.GLAICTORY_APP_KEY }}
           permission-pull-requests: write
           permission-issues: write
+          permission-statuses: write
       - name: 工場のコードを取る
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -649,6 +651,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
+          permission-statuses: write
       - name: 工場のコードを取る
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

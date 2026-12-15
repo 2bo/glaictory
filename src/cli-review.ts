@@ -12,7 +12,7 @@ import { commitPatch, patchProblem } from './cli-build.ts';
 import { type Env, env, findCard, setOutput } from './cli-design.ts';
 import type { Config } from './config.ts';
 import { type CardData, clean, NEEDS_YOU, renderCard } from './design.ts';
-import { GitHub, type Pull } from './github.ts';
+import { GitHub, type Pull, type Review } from './github.ts';
 import {
   diffRightLines,
   FINDING_MARKER_RE,
@@ -139,14 +139,26 @@ export async function publish(
   }
   const next = decideNext({ entry: p.entry, mode: p.mode, result, round: p.round, maxRounds: e.config.limits.reviewRounds });
   const r = renderReview(result, { round: p.round, maxRounds: e.config.limits.reviewRounds, lines: diffRightLines(p.diff), next });
+  // 人の PR で直すべき指摘がなければ承認する。工場の PR は自分では承認できないので、チェック (glaictory/review) で示す
+  const event = p.mode === 'human' && !needsFix(result) ? 'APPROVE' : 'COMMENT';
+  let posted: Review;
   try {
-    await gh.createReview(e.number, { commit_id: p.headSha, body: r.body, comments: r.comments });
+    posted = await gh.createReview(e.number, { commit_id: p.headSha, body: r.body, comments: r.comments, event });
   } catch (err) {
     // 行の指定が通らなかったときは、行コメントをやめて本文に全部書く
     if (!String(err).includes(' 422 ')) throw err;
     const all = renderReview(result, { round: p.round, maxRounds: e.config.limits.reviewRounds, lines: new Map(), next });
-    await gh.createReview(e.number, { commit_id: p.headSha, body: all.body, comments: [] });
+    posted = await gh.createReview(e.number, { commit_id: p.headSha, body: all.body, comments: [], event });
   }
+  if (p.mode === 'factory') {
+    const st = reviewStatus(next, result);
+    try {
+      await gh.setStatus(p.headSha, { ...st, target_url: posted.html_url });
+    } catch (err) {
+      console.warn(`チェックを付けられなかった (App に Commit statuses の権限があるか): ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  await gh.minimizeFailures(e.number);
   if (p.mode === 'factory' && (next === 'limit' || next === 'done')) {
     const pr = await gh.pull(e.number);
     const issue = issueOf(pr);
@@ -157,6 +169,16 @@ export async function publish(
     }
   }
   return next;
+}
+
+// 工場の PR に付けるチェック (glaictory/review) の状態
+export function reviewStatus(next: Next, r: ReviewResult): { state: 'pending' | 'success' | 'failure'; description: string } {
+  const left = r.findings.filter((f) => f.severity !== 'nit').length;
+  const nits = r.findings.length - left;
+  if (next === 'fix') return { state: 'pending', description: `直すべき指摘 ${left} 個。直し役が直している` };
+  if (next === 'limit') return { state: 'failure', description: `周回の上限まで回して、直すべき指摘が ${left} 個残った。人が見る` };
+  if (left > 0) return { state: 'failure', description: `直すべき指摘が ${left} 個ある` };
+  return { state: 'success', description: nits > 0 ? `直すべき指摘なし (nit ${nits} 個)` : '指摘なし' };
 }
 
 // ---- fix-prepare ----
@@ -298,6 +320,12 @@ export async function fixPublish(
   });
   const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: p.cwd, encoding: 'utf8' }).stdout.trim();
   const r = await replyToFindings(gh, e.number, round, review, fix, sha);
+  try {
+    await gh.setStatus(sha, { state: 'pending', description: '直しのあと、もう一度レビューする' });
+  } catch (err) {
+    console.warn(`チェックを付けられなかった: ${err instanceof Error ? err.message : err}`);
+  }
+  await gh.minimizeFailures(e.number);
   const failed = p.verify.filter((v) => v.exit !== 0);
   const verdict = p.verify.length === 0
     ? ''

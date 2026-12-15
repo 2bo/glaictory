@@ -179,6 +179,7 @@ export async function publish(e: Env, gh: GitHub, designJson: string, round: num
   const card = findCard(await gh.comments(e.number));
   const c = card ? await gh.editComment(card.comment.id, body) : await gh.comment(e.number, body);
   await gh.addLabels(e.number, [NEEDS_YOU]);
+  await gh.minimizeFailures(e.number);
   const what = data.state === 'split'
     ? 'この issue は 1 本の PR に収まらない大きさなので、分け方を提案した'
     : data.round === 1 ? '設計を書いた' : `設計を書き直した (${data.round} 回目)`;

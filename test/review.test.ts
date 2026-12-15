@@ -103,6 +103,8 @@ function fake(pr: Pull, reviews: Review[] = []) {
   let failLines = false;
   const prComments: { id: number; body: string; pull_request_review_id: number | null; in_reply_to_id?: number; user: { login: string; type: string } }[] = [];
   const resolved: string[] = [];
+  const statuses: { sha: string; state: string; description: string; context: string }[] = [];
+  const minimized: string[] = [];
   const f = (async (url: string, init?: { method?: string; body?: string }) => {
     const method = init?.method ?? 'GET';
     const path = String(url).replace('https://api.github.com', '');
@@ -116,7 +118,15 @@ function fake(pr: Pull, reviews: Review[] = []) {
       prComments.push(c);
       return json(c, 201);
     }
+    if (method === 'POST' && path.includes('/statuses/')) {
+      statuses.push({ sha: path.split('/').pop() as string, ...body });
+      return json({}, 201);
+    }
     if (method === 'POST' && path === '/graphql') {
+      if (String(body.query).includes('minimizeComment')) {
+        minimized.push(body.variables.id);
+        return json({ data: { minimizeComment: { minimizedComment: { isMinimized: true } } } });
+      }
       if (String(body.query).includes('resolveReviewThread')) {
         resolved.push(body.variables.t);
         return json({ data: { resolveReviewThread: { thread: { id: body.variables.t } } } });
@@ -127,7 +137,7 @@ function fake(pr: Pull, reviews: Review[] = []) {
     if (method === 'GET' && path.includes('/reviews')) return json(reviews);
     if (method === 'POST' && path.endsWith('/reviews')) {
       if (failLines && body.comments.length > 0) return json({ message: 'Unprocessable' }, 422);
-      const r = { id: reviews.length + 1, body: body.body, user: { login: 'glaictory[bot]', type: 'Bot' } };
+      const r = { id: reviews.length + 1, body: body.body, event: body.event, html_url: `https://github.com/alice/app/pull/4#review-${reviews.length + 1}`, user: { login: 'glaictory[bot]', type: 'Bot' } };
       reviews.push(r);
       return json(r);
     }
@@ -142,7 +152,7 @@ function fake(pr: Pull, reviews: Review[] = []) {
     if (method === 'DELETE') return new Response(null, { status: 204 });
     return json({ message: 'not found' }, 404);
   }) as typeof fetch;
-  return { gh: new GitHub('t', 'alice/app', f), calls, comments, reviews, prComments, resolved, failLines: () => { failLines = true; } };
+  return { gh: new GitHub('t', 'alice/app', f), calls, comments, reviews, prComments, resolved, statuses, minimized, failLines: () => { failLines = true; } };
 }
 
 const env = (n: number): Env => ({ repo: 'alice/app', number: n, token: 't', config: DEFAULT_CONFIG, actor: 'alice', commentBody: '' });
@@ -196,8 +206,16 @@ test('publish: レビューを書いてラベルを外す。行が通らなけ�
   const pr = pull('abc');
   const f = fake(pr);
   const json = JSON.stringify({ summary: 'ok', findings: [finding()] });
+  // 前の失敗の知らせ (古い版の文) は、成功したら折りたたむ
+  f.comments[4] = [
+    { id: 50, node_id: 'IC_old', body: 'glaictory: レビュー役が結果を返さなかった。', user: { login: 'glaictory[bot]', type: 'Bot' } },
+    { id: 51, node_id: 'IC_ok', body: 'glaictory: 実装して PR を出した', user: { login: 'glaictory[bot]', type: 'Bot' } },
+  ];
   const next = await publish(env(4), f.gh, { entry: 'review', reviewJson: json, round: 1, mode: 'factory', headSha: 'abc', diff: DIFF, runUrl: '', why: '' });
   assert.equal(next, 'fix');
+  assert.deepEqual(f.minimized, ['IC_old']);
+  assert.deepEqual(f.statuses.map((x) => [x.sha, x.state, x.context]), [['abc', 'pending', 'glaictory/review']]);
+  assert.equal((f.reviews.at(-1) as { event?: string }).event, 'COMMENT', '工場の PR は承認しない');
   const post = f.calls.find((c) => c.method === 'POST' && c.path.endsWith('/reviews'));
   assert.equal(post?.body?.event, 'COMMENT');
   assert.equal(post?.body?.commit_id, 'abc');
@@ -211,10 +229,17 @@ test('publish: レビューを書いてラベルを外す。行が通らなけ�
   assert.equal(g.reviews.length, 1);
   assert.ok(g.reviews[0]?.body?.includes('差分の外への指摘'));
   assert.match(g.comments[3]?.at(-1)?.body ?? '', /直すべき指摘はなくなった.*pull\/4/);
+  assert.deepEqual(g.statuses.map((x) => x.state), ['success']);
+  assert.match(g.statuses[0]?.description ?? '', /nit 1 個/);
 
   const h = fake(pull('abc', 'feature/x'));
   assert.equal(await publish(env(4), h.gh, { entry: 'review', reviewJson: json, round: 1, mode: 'human', headSha: 'abc', diff: DIFF, runUrl: '', why: '' }), 'human');
   assert.equal(h.comments[3]?.length, 1, '人の PR では issue に書かない');
+  assert.equal((h.reviews.at(-1) as { event?: string }).event, 'COMMENT', '直すべき指摘があれば承認しない');
+  assert.equal(h.statuses.length, 0, '人の PR にはチェックを付けない');
+  const k = fake(pull('abc', 'feature/x'));
+  await publish(env(4), k.gh, { entry: 'review', reviewJson: nit, round: 1, mode: 'human', headSha: 'abc', diff: DIFF, runUrl: '', why: '' });
+  assert.equal((k.reviews.at(-1) as { event?: string }).event, 'APPROVE', 'nit だけの人の PR は承認する');
   assert.equal(issueOf(pull('x', 'feature/x')), null);
 });
 

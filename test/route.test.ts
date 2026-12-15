@@ -128,7 +128,7 @@ test('App の manifest は必要な権限だけで、workflows を含まない',
     public: boolean;
     hook_attributes: { active: boolean };
   };
-  assert.deepEqual(m.default_permissions, { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' });
+  assert.deepEqual(m.default_permissions, { contents: 'write', pull_requests: 'write', issues: 'write', statuses: 'write', metadata: 'read' });
   assert.equal(m.public, false);
   assert.equal(m.hook_attributes.active, false);
 });
