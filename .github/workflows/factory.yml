@@ -31,47 +31,22 @@ on:
 permissions: {}
 
 jobs:
-  route:
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      contents: read
-    outputs:
-      entry: ${{ steps.route.outputs.entry }}
-      number: ${{ steps.route.outputs.number }}
-      config: ${{ steps.route.outputs.config }}
-    steps:
-      # 設定は PR のブランチではなく既定ブランチから読む (PR で規則を書き換えて通すのを防ぐ)
-      - name: 対象リポジトリの設定だけ取る
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: .glaictory
-          persist-credentials: false
-      - name: 工場のコードを取る
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: 2bo/glaictory
-          ref: ${{ inputs.glaictory_ref }}
-          path: .glaictory-src
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - name: 入口を決める
-        id: route
-        run: node .glaictory-src/src/cli-route.ts "${{ inputs.config_path }}"
-
   # ---- 設計: Claude は読むだけ。出力は JSON で次のジョブに渡す ----
   design:
-    needs: route
-    if: needs.route.outputs.entry == 'design' || needs.route.outputs.entry == 'revise'
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      ((github.event_name == 'issues' && github.event.label.name == 'glaictory') ||
+       (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/glaictory revise')))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
       issues: read
     outputs:
+      entry: ${{ steps.route.outputs.entry }}
+      number: ${{ steps.route.outputs.number }}
+      config: ${{ steps.route.outputs.config }}
+      go: ${{ steps.route.outputs.go }}
       proceed: ${{ steps.prep.outputs.proceed }}
       reason: ${{ steps.prep.outputs.reason }}
       round: ${{ steps.prep.outputs.round }}
@@ -94,13 +69,27 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: 材料を集める (issue はデータとしてファイルに置く)
-        id: prep
+      - name: 入口を確かめる (設定は既定ブランチから読む。PR で規則を書き換えて通すのを防ぐ)
+        id: route
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ needs.route.outputs.number }}
-          ENTRY: ${{ needs.route.outputs.entry }}
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          CFG: ${{ inputs.config_path }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          f="$RUNNER_TEMP/glaictory-config.yml"
+          if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CFG${REF:+?ref=$REF}" > "$f" 2> "$RUNNER_TEMP/glaictory-config.err"; then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/glaictory-config.err" || { cat "$RUNNER_TEMP/glaictory-config.err"; exit 1; }
+            rm -f "$f"
+          fi
+          node .glaictory-src/src/cli-route.ts "$f" design,revise
+      - name: 材料を集める (issue はデータとしてファイルに置く)
+        id: prep
+        if: steps.route.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.route.outputs.number }}
+          ENTRY: ${{ steps.route.outputs.entry }}
+          CONFIG_JSON: ${{ steps.route.outputs.config }}
         run: node .glaictory-src/src/cli-design.ts prepare
       - name: 設計役 (Claude Code)
         id: claude
@@ -115,7 +104,7 @@ jobs:
       - name: 記録 (改善レポート用)
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
         env:
-          NUMBER: ${{ needs.route.outputs.number || '0' }}
+          NUMBER: ${{ steps.route.outputs.number || '0' }}
         run: node .glaictory-src/src/metrics.ts record design
       - name: 記録を成果物にする
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
@@ -136,16 +125,16 @@ jobs:
 
   # 設計の出力を検証して、工場カードを書く
   design-write:
-    needs: [route, design]
-    if: always() && needs.design.result != 'skipped' && (needs.route.outputs.entry == 'design' || needs.route.outputs.entry == 'revise')
+    needs: design
+    if: always() && needs.design.result != 'skipped' && needs.design.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       issues: write
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
-      NUMBER: ${{ needs.route.outputs.number }}
-      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      NUMBER: ${{ needs.design.outputs.number }}
+      CONFIG_JSON: ${{ needs.design.outputs.config }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: App のトークンを作る (1 時間で切れる)
@@ -209,11 +198,14 @@ jobs:
 
   # /glaictory approve と /glaictory help
   reply:
-    needs: route
-    if: needs.route.outputs.entry == 'approve' || needs.route.outputs.entry == 'command'
+    if: >-
+      github.event.sender.type != 'Bot' && github.event_name == 'issue_comment' &&
+      startsWith(github.event.comment.body, '/glaictory') && !startsWith(github.event.comment.body, '/glaictory revise') &&
+      !startsWith(github.event.comment.body, '/glaictory learn') && !startsWith(github.event.comment.body, '/glaictory kaizen')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
+      contents: read
       issues: write
     outputs:
       build: ${{ steps.reply.outputs.build }}
@@ -237,22 +229,37 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: 入口を確かめる (設定は既定ブランチから読む。PR で規則を書き換えて通すのを防ぐ)
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CFG: ${{ inputs.config_path }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          f="$RUNNER_TEMP/glaictory-config.yml"
+          if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CFG${REF:+?ref=$REF}" > "$f" 2> "$RUNNER_TEMP/glaictory-config.err"; then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/glaictory-config.err" || { cat "$RUNNER_TEMP/glaictory-config.err"; exit 1; }
+            rm -f "$f"
+          fi
+          node src/cli-route.ts "$f" approve,command
       - name: 返事
         id: reply
+        if: steps.route.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
-          NUMBER: ${{ needs.route.outputs.number }}
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
-          SUB: ${{ needs.route.outputs.entry == 'approve' && 'approve' || 'help' }}
+          NUMBER: ${{ steps.route.outputs.number }}
+          CONFIG_JSON: ${{ steps.route.outputs.config }}
+          SUB: ${{ steps.route.outputs.entry == 'approve' && 'approve' || 'help' }}
         run: node src/cli-design.ts "$SUB"
 
   # ---- 実装: Claude は読み取りのトークンで作業ツリーを変えるだけ。変更はパッチにして次のジョブに渡す ----
   build:
-    needs: [route, reply]
+    needs: reply
     if: >-
-      always() && needs.route.result == 'success' &&
-      (needs.route.outputs.entry == 'build' || needs.route.outputs.entry == 'build-only' ||
-       (needs.route.outputs.entry == 'approve' && needs.reply.outputs.build == 'true'))
+      always() &&
+      ((github.event_name == 'issues' && github.event.sender.type != 'Bot' &&
+        (github.event.label.name == 'glaictory:build' || github.event.label.name == 'glaictory:build-only')) ||
+       needs.reply.outputs.build == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -260,6 +267,10 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
+      entry: ${{ steps.route.outputs.entry }}
+      number: ${{ steps.route.outputs.number }}
+      config: ${{ steps.route.outputs.config }}
+      go: ${{ steps.route.outputs.go }}
       proceed: ${{ steps.prep.outputs.proceed }}
       reason: ${{ steps.prep.outputs.reason }}
       result: ${{ steps.claude.outputs.structured_output }}
@@ -280,16 +291,30 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: 入口を確かめる (設定は既定ブランチから読む。PR で規則を書き換えて通すのを防ぐ)
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CFG: ${{ inputs.config_path }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          f="$RUNNER_TEMP/glaictory-config.yml"
+          if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CFG${REF:+?ref=$REF}" > "$f" 2> "$RUNNER_TEMP/glaictory-config.err"; then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/glaictory-config.err" || { cat "$RUNNER_TEMP/glaictory-config.err"; exit 1; }
+            rm -f "$f"
+          fi
+          node .glaictory-src/src/cli-route.ts "$f" build,build-only,approve
       - name: 工場の作業場所を変更の対象から外し、パッケージマネージャーを使えるようにする
         run: |
           printf '%s\n' .glaictory-src/ .glaictory-run/ .glaictory-out/ >> .git/info/exclude
           corepack enable || true
       - name: 材料を集める (issue はデータとしてファイルに置く)
         id: prep
+        if: steps.route.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ needs.route.outputs.number }}
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          NUMBER: ${{ steps.route.outputs.number }}
+          CONFIG_JSON: ${{ steps.route.outputs.config }}
         run: node .glaictory-src/src/cli-build.ts prepare
       - name: 実装役 (Claude Code)
         id: claude
@@ -304,7 +329,7 @@ jobs:
       - name: 記録 (改善レポート用)
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
         env:
-          NUMBER: ${{ needs.route.outputs.number || '0' }}
+          NUMBER: ${{ steps.route.outputs.number || '0' }}
         run: node .glaictory-src/src/metrics.ts record build
       - name: 記録を成果物にする
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
@@ -336,8 +361,8 @@ jobs:
         env:
           VERIFY_OUT: ${{ runner.temp }}/glaictory-build/verify-result.json
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ needs.route.outputs.number }}
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          NUMBER: ${{ steps.route.outputs.number }}
+          CONFIG_JSON: ${{ steps.route.outputs.config }}
         run: node .glaictory-src/src/cli-build.ts verify
       - name: 変更と検証の結果を次のジョブに渡す
         if: always() && steps.prep.outputs.proceed == 'true'
@@ -350,16 +375,16 @@ jobs:
 
   # パッチを検証してブランチに積み、PR を出す (App のトークン)
   build-write:
-    needs: [route, build]
-    if: always() && (needs.build.result == 'success' || needs.build.result == 'failure')
+    needs: build
+    if: always() && (needs.build.result == 'success' || needs.build.result == 'failure') && needs.build.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
-      NUMBER: ${{ needs.route.outputs.number }}
-      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      NUMBER: ${{ needs.build.outputs.number }}
+      CONFIG_JSON: ${{ needs.build.outputs.config }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: App のトークンを作る (1 時間で切れる)
@@ -421,7 +446,7 @@ jobs:
           BUILD_DIR: ${{ runner.temp }}/glaictory-build
           TARGET_DIR: target
           BASE_BRANCH: ${{ github.event.repository.default_branch }}
-          ENTRY: ${{ needs.route.outputs.entry }}
+          ENTRY: ${{ needs.build.outputs.entry }}
           COMMITTER_NAME: ${{ steps.who.outputs.name }}
           COMMITTER_EMAIL: ${{ steps.who.outputs.email }}
         run: node src/cli-build.ts publish
@@ -434,8 +459,10 @@ jobs:
 
   # ---- レビュー: Claude は読むだけ。指摘は JSON で次のジョブに渡す ----
   review:
-    needs: route
-    if: needs.route.outputs.entry == 'review' || needs.route.outputs.entry == 'review-only'
+    if: >-
+      github.event_name == 'pull_request' &&
+      (github.event.label.name == 'glaictory:review' ||
+       (github.event.label.name == 'glaictory:review-only' && github.event.sender.type != 'Bot'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -443,6 +470,10 @@ jobs:
       pull-requests: read
       issues: read
     outputs:
+      entry: ${{ steps.route.outputs.entry }}
+      number: ${{ steps.route.outputs.number }}
+      config: ${{ steps.route.outputs.config }}
+      go: ${{ steps.route.outputs.go }}
       proceed: ${{ steps.prep.outputs.proceed }}
       reason: ${{ steps.prep.outputs.reason }}
       round: ${{ steps.prep.outputs.round }}
@@ -455,7 +486,7 @@ jobs:
       - name: PR の head を取る (既定ブランチとの差を出すので履歴ごと)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/pull/${{ needs.route.outputs.number }}/head
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
           fetch-depth: 0
           persist-credentials: false
       - name: 工場のコードを取る
@@ -468,12 +499,26 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: 材料を集める (PR の中身はデータとしてファイルに置く)
-        id: prep
+      - name: 入口を確かめる (設定は既定ブランチから読む。PR で規則を書き換えて通すのを防ぐ)
+        id: route
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ needs.route.outputs.number }}
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          CFG: ${{ inputs.config_path }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          f="$RUNNER_TEMP/glaictory-config.yml"
+          if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CFG${REF:+?ref=$REF}" > "$f" 2> "$RUNNER_TEMP/glaictory-config.err"; then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/glaictory-config.err" || { cat "$RUNNER_TEMP/glaictory-config.err"; exit 1; }
+            rm -f "$f"
+          fi
+          node .glaictory-src/src/cli-route.ts "$f" review,review-only
+      - name: 材料を集める (PR の中身はデータとしてファイルに置く)
+        id: prep
+        if: steps.route.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.route.outputs.number }}
+          CONFIG_JSON: ${{ steps.route.outputs.config }}
           SENDER_TYPE: ${{ github.event.sender.type }}
         run: node .glaictory-src/src/cli-review.ts prepare
       - name: レビュー役 (Claude Code)
@@ -491,7 +536,7 @@ jobs:
       - name: 記録 (改善レポート用)
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
         env:
-          NUMBER: ${{ needs.route.outputs.number || '0' }}
+          NUMBER: ${{ steps.route.outputs.number || '0' }}
         run: node .glaictory-src/src/metrics.ts record review
       - name: 記録を成果物にする
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
@@ -518,8 +563,8 @@ jobs:
 
   # 指摘を検証して PR のレビューとして書き、直すかを決める (App のトークン)
   review-write:
-    needs: [route, review]
-    if: always() && (needs.review.result == 'success' || needs.review.result == 'failure')
+    needs: review
+    if: always() && (needs.review.result == 'success' || needs.review.result == 'failure') && needs.review.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -529,8 +574,8 @@ jobs:
       next: ${{ steps.publish.outputs.next }}
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
-      NUMBER: ${{ needs.route.outputs.number }}
-      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      NUMBER: ${{ needs.review.outputs.number }}
+      CONFIG_JSON: ${{ needs.review.outputs.config }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: App のトークンを作る (1 時間で切れる)
@@ -564,7 +609,7 @@ jobs:
         if: needs.review.outputs.proceed == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
-          ENTRY: ${{ needs.route.outputs.entry }}
+          ENTRY: ${{ needs.review.outputs.entry }}
           REVIEW_JSON: ${{ needs.review.outputs.review }}
           CLAUDE_ERROR: ${{ needs.review.outputs.error }}
           ROUND: ${{ needs.review.outputs.round }}
@@ -581,7 +626,7 @@ jobs:
 
   # ---- 直し: 工場の PR だけ。Claude は読み取りのトークンで作業ツリーを変え、パッチにして渡す ----
   fix:
-    needs: [route, review, review-write]
+    needs: [review, review-write]
     if: always() && needs.review-write.outputs.next == 'fix'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -618,8 +663,8 @@ jobs:
         id: prep
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ needs.route.outputs.number }}
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          NUMBER: ${{ needs.review.outputs.number }}
+          CONFIG_JSON: ${{ needs.review.outputs.config }}
           REVIEW_JSON: ${{ needs.review.outputs.review }}
         run: node .glaictory-src/src/cli-review.ts fix-prepare
       - name: 直し役 (Claude Code)
@@ -639,7 +684,7 @@ jobs:
       - name: 記録 (改善レポート用)
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
         env:
-          NUMBER: ${{ needs.route.outputs.number || '0' }}
+          NUMBER: ${{ needs.review.outputs.number || '0' }}
         run: node .glaictory-src/src/metrics.ts record fix
       - name: 記録を成果物にする
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
@@ -670,8 +715,8 @@ jobs:
         env:
           VERIFY_OUT: ${{ runner.temp }}/glaictory-build/verify-result.json
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ needs.route.outputs.number }}
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          NUMBER: ${{ needs.review.outputs.number }}
+          CONFIG_JSON: ${{ needs.review.outputs.config }}
         run: node .glaictory-src/src/cli-build.ts verify
       - name: 変更と検証の結果を次のジョブに渡す
         if: always() && steps.prep.outputs.proceed == 'true'
@@ -684,7 +729,7 @@ jobs:
 
   # 直しを工場のブランチに積んで push し、もう一度レビューに回す (App のトークン)
   fix-write:
-    needs: [route, review, fix]
+    needs: [review, fix]
     if: always() && (needs.fix.result == 'success' || needs.fix.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -693,8 +738,8 @@ jobs:
       pull-requests: write
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
-      NUMBER: ${{ needs.route.outputs.number }}
-      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      NUMBER: ${{ needs.review.outputs.number }}
+      CONFIG_JSON: ${{ needs.review.outputs.config }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: App のトークンを作る (1 時間で切れる)
@@ -762,18 +807,18 @@ jobs:
 
   # ---- 判定: 工場の PR のレビューが ✓ になったとき、または CI が終わったとき (App のトークン) ----
   judge:
-    needs: [route, review, review-write]
+    needs: [review, review-write]
     if: >-
-      always() && needs.route.result == 'success' &&
-      (needs.route.outputs.entry == 'judge' ||
-       (needs.route.outputs.entry == 'review' && needs.review.outputs.mode == 'factory' && needs.review-write.outputs.next == 'done'))
+      always() &&
+      ((github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'glaictory/') &&
+        github.event.workflow_run.head_branch != 'glaictory/memory') ||
+       (needs.review.outputs.entry == 'review' && needs.review.outputs.mode == 'factory' && needs.review-write.outputs.next == 'done'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
-      NUMBER: ${{ needs.route.outputs.number }}
-      CONFIG_JSON: ${{ needs.route.outputs.config }}
     steps:
       # 権限を指定せず、インストールで許した分を全部もらう (Checks の読み取りを許していれば CI も見られる)
       - name: App のトークンを作る (1 時間で切れる)
@@ -794,16 +839,33 @@ jobs:
         if: env.HAS_APP == 'true'
         with:
           node-version: 24
+      - name: 入口を確かめる (設定は既定ブランチから読む。PR で規則を書き換えて通すのを防ぐ)
+        id: route
+        if: env.HAS_APP == 'true' && github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CFG: ${{ inputs.config_path }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          f="$RUNNER_TEMP/glaictory-config.yml"
+          if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CFG${REF:+?ref=$REF}" > "$f" 2> "$RUNNER_TEMP/glaictory-config.err"; then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/glaictory-config.err" || { cat "$RUNNER_TEMP/glaictory-config.err"; exit 1; }
+            rm -f "$f"
+          fi
+          node src/cli-route.ts "$f" judge
       - name: 自動マージの判定
-        if: env.HAS_APP == 'true'
+        if: env.HAS_APP == 'true' && (github.event_name != 'workflow_run' || steps.route.outputs.go == 'true')
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          NUMBER: ${{ steps.route.outputs.number || needs.review.outputs.number }}
+          CONFIG_JSON: ${{ steps.route.outputs.config || needs.review.outputs.config }}
         run: node src/cli-judge.ts
 
   # ---- 学習: 毎日 (と /glaictory learn)。前回から増えた人の返事があるときだけ Claude が memory.md を書き直す ----
   learn:
-    needs: route
-    if: needs.route.outputs.entry == 'daily'
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issue_comment' && github.event.sender.type != 'Bot' && startsWith(github.event.comment.body, '/glaictory learn'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -811,6 +873,10 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
+      entry: ${{ steps.route.outputs.entry }}
+      number: ${{ steps.route.outputs.number }}
+      config: ${{ steps.route.outputs.config }}
+      go: ${{ steps.route.outputs.go }}
       proceed: ${{ steps.prep.outputs.proceed }}
       count: ${{ steps.prep.outputs.count }}
       until: ${{ steps.prep.outputs.until }}
@@ -831,12 +897,26 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: 入口を確かめる (設定は既定ブランチから読む。PR で規則を書き換えて通すのを防ぐ)
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CFG: ${{ inputs.config_path }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          f="$RUNNER_TEMP/glaictory-config.yml"
+          if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CFG${REF:+?ref=$REF}" > "$f" 2> "$RUNNER_TEMP/glaictory-config.err"; then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/glaictory-config.err" || { cat "$RUNNER_TEMP/glaictory-config.err"; exit 1; }
+            rm -f "$f"
+          fi
+          node .glaictory-src/src/cli-route.ts "$f" daily
       - name: 前回から増えた人の返事を集める
         id: prep
+        if: steps.route.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: '0'
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
+          CONFIG_JSON: ${{ steps.route.outputs.config }}
         run: node .glaictory-src/src/cli-learn.ts prepare
       - name: 学習役 (Claude Code)
         id: claude
@@ -852,7 +932,7 @@ jobs:
       - name: 記録 (改善レポート用)
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
         env:
-          NUMBER: ${{ needs.route.outputs.number || '0' }}
+          NUMBER: ${{ steps.route.outputs.number || '0' }}
         run: node .glaictory-src/src/metrics.ts record learn
       - name: 記録を成果物にする
         if: always() && steps.claude.outcome != 'skipped' && steps.claude.outcome != ''
@@ -865,7 +945,7 @@ jobs:
 
   # 書き直した memory.md を PR にする (App のトークン)。マージは人
   learn-write:
-    needs: [route, learn]
+    needs: learn
     if: always() && needs.learn.result == 'success' && needs.learn.outputs.proceed == 'true' && needs.learn.outputs.result != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -873,7 +953,7 @@ jobs:
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
       NUMBER: '0'
-      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      CONFIG_JSON: ${{ needs.learn.outputs.config }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: App のトークンを作る (1 時間で切れる)
@@ -929,13 +1009,18 @@ jobs:
   # ---- 改善レポート: 週 1 回 (毎日の見回りで 7 日たっていれば) と /glaictory kaizen ----
   # 実行の記録を読むには App に Actions の読み取りが要る。書くのは別のジョブ
   kaizen:
-    needs: route
-    if: needs.route.outputs.entry == 'daily' || needs.route.outputs.entry == 'kaizen'
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issue_comment' && github.event.sender.type != 'Bot' && startsWith(github.event.comment.body, '/glaictory kaizen'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     outputs:
+      entry: ${{ steps.route.outputs.entry }}
+      number: ${{ steps.route.outputs.number }}
+      config: ${{ steps.route.outputs.config }}
+      go: ${{ steps.route.outputs.go }}
       proceed: ${{ steps.prep.outputs.proceed }}
       result: ${{ steps.claude.outputs.structured_output }}
     env:
@@ -968,14 +1053,28 @@ jobs:
         if: env.HAS_APP == 'true'
         with:
           node-version: 24
+      - name: 入口を確かめる (設定は既定ブランチから読む。PR で規則を書き換えて通すのを防ぐ)
+        id: route
+        if: env.HAS_APP == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CFG: ${{ inputs.config_path }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          f="$RUNNER_TEMP/glaictory-config.yml"
+          if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CFG${REF:+?ref=$REF}" > "$f" 2> "$RUNNER_TEMP/glaictory-config.err"; then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/glaictory-config.err" || { cat "$RUNNER_TEMP/glaictory-config.err"; exit 1; }
+            rm -f "$f"
+          fi
+          node .glaictory-src/src/cli-route.ts "$f" daily,kaizen
       - name: 実行の記録を集める
         id: prep
-        if: env.HAS_APP == 'true'
+        if: steps.route.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           NUMBER: '0'
-          CONFIG_JSON: ${{ needs.route.outputs.config }}
-          FORCE: ${{ needs.route.outputs.entry == 'kaizen' }}
+          CONFIG_JSON: ${{ steps.route.outputs.config }}
+          FORCE: ${{ steps.route.outputs.entry == 'kaizen' }}
         run: node .glaictory-src/src/cli-kaizen.ts prepare
       - name: 改善役 (Claude Code)
         id: claude
@@ -997,14 +1096,14 @@ jobs:
           retention-days: 7
 
   kaizen-write:
-    needs: [route, kaizen]
+    needs: kaizen
     if: always() && needs.kaizen.result == 'success' && needs.kaizen.outputs.proceed == 'true' && needs.kaizen.outputs.result != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     env:
       NUMBER: '0'
-      CONFIG_JSON: ${{ needs.route.outputs.config }}
+      CONFIG_JSON: ${{ needs.kaizen.outputs.config }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: App のトークンを作る (1 時間で切れる)

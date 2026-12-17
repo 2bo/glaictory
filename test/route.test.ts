@@ -93,7 +93,7 @@ test('設定のひな形は初期値と同じに読める', () => {
 
 test('設定の上書きと不正な値', () => {
   const c = loadConfig('labels:\n  design: factory\nallowed_actors: [bob, carol]\nauto_merge:\n  mode: on\n  private_repos:\n    max_lines: 50\n');
-  assert.equal(c.labels.design, 'factory');
+  assert.equal(c.labels.design, 'glaictory'); // ラベル名は固定。書いても無視する
   assert.equal(c.labels.build, 'glaictory:build');
   assert.deepEqual(c.allowedActors, ['bob', 'carol']);
   assert.equal(c.autoMerge.mode, 'on');

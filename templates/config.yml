@@ -1,13 +1,6 @@
 # glaictory の設定。書かなかった項目は初期値になる。
 # 読めるのは YAML の一部だけ: マップ、`- 値` のリスト、`[a, b]`、文字列・数値・真偽値。
 
-labels:
-  design: glaictory
-  build: glaictory:build
-  build_only: glaictory:build-only
-  review: glaictory:review
-  review_only: glaictory:review-only
-
 # 工場を動かせる人。空なら、個人リポジトリの持ち主だけ (org のリポジトリでは必ず書く)
 allowed_actors: []
 

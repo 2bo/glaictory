@@ -79,7 +79,6 @@ export function loadConfig(src: string | null): Config {
   if (src === null || src.trim() === '') return DEFAULT_CONFIG;
   const root = obj(parseYaml(src));
   const d = DEFAULT_CONFIG;
-  const labels = obj(root.labels);
   const review = obj(root.review);
   const models = obj(root.models);
   const limits = obj(root.limits);
@@ -90,13 +89,8 @@ export function loadConfig(src: string | null): Config {
     throw new Error(`config: executor は今は actions だけです (今は ${String(executor)})`);
   }
   return {
-    labels: {
-      design: str(labels.design, d.labels.design),
-      build: str(labels.build, d.labels.build),
-      buildOnly: str(labels.build_only, d.labels.buildOnly),
-      review: str(labels.review, d.labels.review),
-      reviewOnly: str(labels.review_only, d.labels.reviewOnly),
-    },
+    // ラベル名は固定 (ワークフローのジョブの if で名前を見て、関係ないイベントではランナーを起こさないため)
+    labels: d.labels,
     allowedActors: strs(root.allowed_actors, d.allowedActors),
     fixHumanPrs: oneOf(review.fix_human_prs, ['suggest', 'push'] as const, d.fixHumanPrs, 'review.fix_human_prs'),
     executor: 'actions',
