@@ -16,7 +16,7 @@ GitHub の issue / PR にラベルを付けると、Claude Code が設計・実�
 | P1 | 設計: issue に設計カードと図を書き、人の承認を待つ | 済 |
 | P2 | 実装とレビュー | 済 |
 | P3 | リスク判定と自動マージ (最初は記録だけ) | 済 (観察モード) |
-| P4 | 複数の org、Claude Duet / Routines との連携 | 未着手 |
+| P4 | 複数の org | 未着手 |
 | P5 | レビュー内容の学習 | **ここ** |
 
 P1 で動くのは設計だけです。issue に `glaictory` を付けると、Claude (設計役) がコードを読んで工場カードを書き、`glaictory:needs-you` を付けて返事を待ちます。
