@@ -1,6 +1,7 @@
 // レビューの工程の判定と組み立て (副作用なし)。
 // レビュー役 (Claude) の出力は信用しない: 形と長さを確かめ、差分にない行への指摘はコメントにせず本文に回す。
 import { clean, md } from './design.ts';
+import { HIDDEN_TESTS_SCHEMA } from './hidden.ts';
 
 export type Severity = 'must' | 'should' | 'nit';
 
@@ -19,9 +20,11 @@ export type ReviewResult = { summary: string; findings: Finding[] };
 export const REVIEW_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['summary', 'findings'],
+  required: ['summary', 'findings', 'hidden_tests'],
   properties: {
     summary: { type: 'string' },
+    // 受け入れ条件から書いた新しいテスト (頼まれたときだけ。ほかは空の配列)。工場が置いて実行する
+    hidden_tests: HIDDEN_TESTS_SCHEMA,
     findings: {
       type: 'array',
       items: {
@@ -160,7 +163,12 @@ export function renderReview(
   ];
   if (outside.length > 0) {
     L.push('**差分の外への指摘**', '');
-    for (const f of outside) L.push(`- F${f.id} \`${f.path.replace(/`/g, '')}${f.line ? `:${f.line}` : ''}\` ${SEV[f.severity]}: ${md(f.title)}${f.body ? ` — ${md(f.body)}` : ''}`);
+    for (const f of outside) {
+      const head = `- F${f.id} \`${f.path.replace(/`/g, '')}${f.line ? `:${f.line}` : ''}\` ${SEV[f.severity]}: ${md(f.title)}`;
+      // 複数行の本文 (隠しテストの中身と出力) は折りたたむ。工場が組み立てた本文で、コードはフェンスの中にある
+      if (f.body.includes('\n')) L.push(head, '', '<details><summary>詳しく</summary>', '', f.body, '', '</details>', '');
+      else L.push(`${head}${f.body ? ` — ${md(f.body)}` : ''}`);
+    }
     L.push('');
   }
   const NEXT = {

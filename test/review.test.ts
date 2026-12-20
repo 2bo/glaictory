@@ -211,7 +211,7 @@ test('publish: レビューを書いてラベルを外す。行が通らなけ�
     { id: 50, node_id: 'IC_old', body: 'glaictory: レビュー役が結果を返さなかった。', user: { login: 'glaictory[bot]', type: 'Bot' } },
     { id: 51, node_id: 'IC_ok', body: 'glaictory: 実装して PR を出した', user: { login: 'glaictory[bot]', type: 'Bot' } },
   ];
-  const next = await publish(env(4), f.gh, { entry: 'review', reviewJson: json, round: 1, mode: 'factory', headSha: 'abc', diff: DIFF, runUrl: '', why: '' });
+  const next = (await publish(env(4), f.gh, { entry: 'review', reviewJson: json, round: 1, mode: 'factory', headSha: 'abc', diff: DIFF, runUrl: '', why: '' }))?.next;
   assert.equal(next, 'fix');
   assert.deepEqual(f.minimized, ['IC_old']);
   assert.deepEqual(f.statuses.map((x) => [x.sha, x.state, x.context]), [['abc', 'pending', 'glaictory/review']]);
@@ -225,7 +225,7 @@ test('publish: レビューを書いてラベルを外す。行が通らなけ�
   const g = fake(pr);
   g.failLines();
   const nit = JSON.stringify({ summary: 'ok', findings: [finding({ severity: 'nit' })] });
-  assert.equal(await publish(env(4), g.gh, { entry: 'review', reviewJson: nit, round: 1, mode: 'factory', headSha: 'abc', diff: DIFF, runUrl: '', why: '' }), 'done');
+  assert.equal((await publish(env(4), g.gh, { entry: 'review', reviewJson: nit, round: 1, mode: 'factory', headSha: 'abc', diff: DIFF, runUrl: '', why: '' }))?.next, 'done');
   assert.equal(g.reviews.length, 1);
   assert.ok(g.reviews[0]?.body?.includes('差分の外への指摘'));
   assert.match(g.comments[3]?.at(-1)?.body ?? '', /直すべき指摘はなくなった.*pull\/4/);
@@ -233,7 +233,7 @@ test('publish: レビューを書いてラベルを外す。行が通らなけ�
   assert.match(g.statuses[0]?.description ?? '', /nit 1 個/);
 
   const h = fake(pull('abc', 'feature/x'));
-  assert.equal(await publish(env(4), h.gh, { entry: 'review', reviewJson: json, round: 1, mode: 'human', headSha: 'abc', diff: DIFF, runUrl: '', why: '' }), 'human');
+  assert.equal((await publish(env(4), h.gh, { entry: 'review', reviewJson: json, round: 1, mode: 'human', headSha: 'abc', diff: DIFF, runUrl: '', why: '' }))?.next, 'human');
   assert.equal(h.comments[3]?.length, 1, '人の PR では issue に書かない');
   assert.equal((h.reviews.at(-1) as { event?: string }).event, 'COMMENT', '直すべき指摘があれば承認しない');
   assert.equal(h.statuses.length, 0, '人の PR にはチェックを付けない');
@@ -241,6 +241,26 @@ test('publish: レビューを書いてラベルを外す。行が通らなけ�
   await publish(env(4), k.gh, { entry: 'review', reviewJson: nit, round: 1, mode: 'human', headSha: 'abc', diff: DIFF, runUrl: '', why: '' });
   assert.equal((k.reviews.at(-1) as { event?: string }).event, 'APPROVE', 'nit だけの人の PR は承認する');
   assert.equal(issueOf(pull('x', 'feature/x')), null);
+});
+
+test('publish: 隠しテストが落ちたら must の指摘を足して直しに回す。要約にモデルと結果を書く', async () => {
+  const f = fake(pull('abc'));
+  const nit = JSON.stringify({ summary: 'よい', findings: [finding({ severity: 'nit' })], hidden_tests: [] });
+  const hidden = {
+    status: 'failed' as const,
+    tests: [{ path: 'test/a.glaictory-hidden.test.ts', criterion: '雪のコードが Snow になる', content: "test('x', () => {})" }],
+    rejected: [],
+    verify: [{ command: 'npm test', exit: 1, seconds: 3, tail: 'AssertionError: expected Unknown' }],
+  };
+  const out = await publish(env(4), f.gh, { entry: 'review', reviewJson: nit, round: 1, mode: 'factory', headSha: 'abc', diff: DIFF, runUrl: '', why: '', hidden, model: 'sonnet', risk: '大きさ S' });
+  assert.equal(out?.next, 'fix');
+  assert.equal(out?.result.findings.length, 2);
+  assert.equal(out?.result.findings[1]?.severity, 'must');
+  assert.match(out?.result.findings[1]?.body ?? '', /expected Unknown/);
+  assert.match(out?.result.summary ?? '', /レビュー役: sonnet \(大きさ S\)。 隠しテスト: .*落ちた/);
+  const body = f.reviews.at(-1)?.body ?? '';
+  assert.match(body, /<details><summary>詳しく<\/summary>/);
+  assert.match(body, /```\ntest\('x'/);
 });
 
 test('fix: 指摘と設計を渡し、直しを工場のブランチに積んで push し、もう一度レビューに回す', async () => {

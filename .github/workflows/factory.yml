@@ -464,7 +464,7 @@ jobs:
       (github.event.label.name == 'glaictory:review' ||
        (github.event.label.name == 'glaictory:review-only' && github.event.sender.type != 'Bot'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       pull-requests: read
@@ -480,6 +480,8 @@ jobs:
       mode: ${{ steps.prep.outputs.mode }}
       head_sha: ${{ steps.prep.outputs.head_sha }}
       head_ref: ${{ steps.prep.outputs.head_ref }}
+      model: ${{ steps.prep.outputs.model }}
+      risk: ${{ steps.prep.outputs.risk }}
       review: ${{ steps.claude.outputs.structured_output }}
       error: ${{ steps.why.outputs.error }}
     steps:
@@ -553,12 +555,27 @@ jobs:
           f="$RUNNER_TEMP/claude-execution-output.json"
           [ -f "$f" ] || { echo "実行の記録がない"; exit 0; }
           node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=[].concat(m).filter(x=>x&&x.type==="result").pop()||{};console.log("result:",String(r.result||"(なし)").slice(0,500));console.log("subtype:",r.subtype,"is_error:",r.is_error);require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"error="+String(r.result||"").replace(/[\r\n]+/g," ").slice(0,300)+"\n")' "$f"
+      # レビュー役が受け入れ条件から書いたテストを置き、設計の検証コマンドを実行する。実装役と直し役は見ていない。
+      # 読み取りのトークンだけのジョブで動かす (実装役のジョブで検証コマンドを動かすのと同じ扱い)
+      - name: 隠しテストを工場が実行する
+        if: steps.prep.outputs.hidden == 'true' && steps.claude.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 25
+        env:
+          REVIEW_JSON: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          printf '%s\n' .glaictory-src/ .glaictory-run/ >> .git/info/exclude
+          corepack enable || true
+          node .glaictory-src/src/cli-review.ts hidden-run
       - name: 差分を次のジョブに渡す (行コメントの位置を確かめるため)
         if: steps.prep.outputs.proceed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glaictory-review
-          path: .glaictory-run/diff.patch
+          path: |
+            .glaictory-run/diff.patch
+            .glaictory-run/hidden-result.json
+          if-no-files-found: ignore
           retention-days: 7
 
   # 指摘を検証して PR のレビューとして書き、直すかを決める (App のトークン)
@@ -572,6 +589,7 @@ jobs:
       pull-requests: write
     outputs:
       next: ${{ steps.publish.outputs.next }}
+      review: ${{ steps.publish.outputs.review }}
     env:
       HAS_APP: ${{ secrets.GLAICTORY_CLIENT_ID != '' && secrets.GLAICTORY_APP_KEY != '' }}
       NUMBER: ${{ needs.review.outputs.number }}
@@ -616,6 +634,9 @@ jobs:
           MODE: ${{ needs.review.outputs.mode }}
           HEAD_SHA: ${{ needs.review.outputs.head_sha }}
           DIFF_FILE: ${{ runner.temp }}/glaictory-review/diff.patch
+          HIDDEN_FILE: ${{ runner.temp }}/glaictory-review/hidden-result.json
+          REVIEW_MODEL: ${{ needs.review.outputs.model }}
+          REVIEW_RISK: ${{ needs.review.outputs.risk }}
         run: node src/cli-review.ts publish
       - name: 止めた理由を書く
         if: needs.review.outputs.proceed != 'true'
@@ -665,7 +686,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ needs.review.outputs.number }}
           CONFIG_JSON: ${{ needs.review.outputs.config }}
-          REVIEW_JSON: ${{ needs.review.outputs.review }}
+          REVIEW_JSON: ${{ needs.review-write.outputs.review || needs.review.outputs.review }}
         run: node .glaictory-src/src/cli-review.ts fix-prepare
       - name: 直し役 (Claude Code)
         id: claude
@@ -729,7 +750,7 @@ jobs:
 
   # 直しを工場のブランチに積んで push し、もう一度レビューに回す (App のトークン)
   fix-write:
-    needs: [review, fix]
+    needs: [review, review-write, fix]
     if: always() && (needs.fix.result == 'success' || needs.fix.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -791,7 +812,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           BUILD_JSON: ${{ needs.fix.outputs.result }}
-          REVIEW_JSON: ${{ needs.review.outputs.review }}
+          REVIEW_JSON: ${{ needs.review-write.outputs.review || needs.review.outputs.review }}
           CLAUDE_ERROR: ${{ needs.fix.outputs.error }}
           BUILD_DIR: ${{ runner.temp }}/glaictory-build
           TARGET_DIR: target

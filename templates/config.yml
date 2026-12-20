@@ -13,6 +13,7 @@ models:
   design: sonnet
   build: sonnet
   review: opus
+  review_low: sonnet # 小さく安全な工場の PR (大きさ S、行数・ファイル数が自動マージの上限以内、deny_paths に触れない) のレビュー。opus にすると常に opus
 
 limits:
   daily_jobs: 4

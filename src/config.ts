@@ -14,7 +14,7 @@ export type Config = {
   allowedActors: string[];
   fixHumanPrs: 'suggest' | 'push';
   executor: 'actions';
-  models: { design: string; build: string; review: string };
+  models: { design: string; build: string; review: string; reviewLow: string }; // reviewLow: 小さく安全な工場の PR のレビュー
   limits: { dailyJobs: number; reviewRounds: number; waitingForYouMax: number };
   autoMerge: {
     mode: 'observe' | 'on' | 'off';
@@ -40,7 +40,7 @@ export const DEFAULT_CONFIG: Config = {
   allowedActors: [],
   fixHumanPrs: 'suggest',
   executor: 'actions',
-  models: { design: 'sonnet', build: 'sonnet', review: 'opus' },
+  models: { design: 'sonnet', build: 'sonnet', review: 'opus', reviewLow: 'sonnet' },
   limits: { dailyJobs: 4, reviewRounds: 3, waitingForYouMax: 3 },
   autoMerge: {
     mode: 'observe',
@@ -98,6 +98,7 @@ export function loadConfig(src: string | null): Config {
       design: str(models.design, d.models.design),
       build: str(models.build, d.models.build),
       review: str(models.review, d.models.review),
+      reviewLow: str(models.review_low, d.models.reviewLow),
     },
     limits: {
       dailyJobs: num(limits.daily_jobs, d.limits.dailyJobs),

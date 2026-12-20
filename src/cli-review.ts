@@ -4,16 +4,17 @@
 //   fix-prepare  … (読み取りのトークン、工場のブランチ) 直し役に指摘と設計を渡す
 //   fix-publish  … (App のトークン) 直しをブランチに積んで push し、もう一度レビューに回す
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type VerifyResult } from './build.ts';
 import { prMeta, withPrMeta } from './build.ts';
-import { commitPatch, patchProblem } from './cli-build.ts';
+import { commitPatch, patchProblem, runVerify } from './cli-build.ts';
 import { type Env, env, findCard, setOutput } from './cli-design.ts';
 import type { Config } from './config.ts';
 import { type CardData, clean, NEEDS_YOU, renderCard } from './design.ts';
 import { GitHub, type Pull, type Review } from './github.ts';
+import { type HiddenRun, hiddenFindings, hiddenNote, judgeHidden, pickReviewModel, validateHiddenTests } from './hidden.ts';
 import {
   diffRightLines,
   FINDING_MARKER_RE,
@@ -57,11 +58,21 @@ function gitOut(cwd: string, args: string[]): string {
 
 // ---- prepare (レビュー) ----
 
-export type ReviewPrep = { proceed: boolean; reason: string; round: number; mode: 'factory' | 'human'; headSha: string; headRef: string };
+export type ReviewPrep = {
+  proceed: boolean;
+  reason: string;
+  round: number;
+  mode: 'factory' | 'human';
+  headSha: string;
+  headRef: string;
+  model: string;
+  risk: string; // モデルを選んだ理由
+  hidden: boolean; // 隠しテストを書かせて実行するか
+};
 
 export async function prepare(e: Env, gh: GitHub, o: { cwd: string; byBot: boolean }): Promise<ReviewPrep> {
   const pr = await gh.pull(e.number);
-  const stop = (reason: string): ReviewPrep => ({ proceed: false, reason, round: 0, mode: 'human', headSha: '', headRef: '' });
+  const stop = (reason: string): ReviewPrep => ({ proceed: false, reason, round: 0, mode: 'human', headSha: '', headRef: '', model: '', risk: '', hidden: false });
   if (pr.state && pr.state !== 'open') return stop('閉じた PR なのでレビューしない');
   const mode = isFactoryPr(pr) ? 'factory' : 'human';
   const round = roundsSoFar(await gh.reviews(e.number)) + 1;
@@ -91,20 +102,65 @@ export async function prepare(e: Env, gh: GitHub, o: { cwd: string; byBot: boole
     '',
   ];
   if (card) L.push(`## この PR のもとの設計 (${card.approvedBy ?? '?'} が承認)`, '', renderCard(card).replace(/<!-- glaictory:data .* -->/, ''), '');
+  // 隠しテスト: 工場の PR で、受け入れ条件と検証コマンドがあるときだけ
+  const verify = card?.design.verify_commands ?? [];
+  const hidden = mode === 'factory' && !!card && card.design.acceptance_criteria.length > 0 && verify.length > 0;
+  if (hidden && card) {
+    writeFileSync(join(RUN_DIR, 'verify.json'), JSON.stringify(verify));
+    L.push(
+      '## 隠しテストを書く (工場からの依頼)',
+      '',
+      '次の受け入れ条件を確かめるテストを `hidden_tests` に書いてください。工場がこれを置いてから、下の検証コマンドを実行します。',
+      '',
+      ...card.design.acceptance_criteria.map((c) => `- ${c}`),
+      '',
+      '検証コマンド:',
+      '',
+      ...verify.map((c) => `- \`${c.replace(/`/g, '')}\``),
+      '',
+    );
+  }
   writeFileSync(join(RUN_DIR, 'pr.md'), L.join('\n'));
-  return { proceed: true, reason: '', round, mode, headSha, headRef: pr.head.ref };
+  const m = pickReviewModel({ config: e.config, mode, size: card?.design.size ?? null, diff });
+  return { proceed: true, reason: '', round, mode, headSha, headRef: pr.head.ref, model: m.model, risk: m.reason, hidden };
 }
 
-export function claudeArgs(config: Config): string {
+export function claudeArgs(config: Config, model = config.models.review): string {
   const schema = JSON.stringify(REVIEW_SCHEMA);
   if (schema.includes("'")) throw new Error('スキーマに単引用符がある');
+  if (!/^[\w.:-]+$/.test(model)) throw new Error(`モデルの名前が正しくない: ${model}`);
   return [
-    `--model ${config.models.review}`,
+    `--model ${model}`,
     '--max-turns 40',
     '--allowedTools Read,Glob,Grep',
     '--disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch',
     `--json-schema '${schema}'`,
   ].join(' ');
+}
+
+// ---- hidden-run (隠しテストを置いて検証コマンドを実行する) ----
+
+// レビュー役のあと、同じ作業ツリーで動く (読み取りのトークン)。テストはコミットしない
+export function hiddenRun(reviewJson: string, cwd: string): HiddenRun {
+  let raw: unknown = [];
+  try {
+    raw = (JSON.parse(reviewJson) as { hidden_tests?: unknown }).hidden_tests ?? [];
+  } catch {
+    raw = [];
+  }
+  const { tests, rejected } = validateHiddenTests(raw, (p) => existsSync(join(cwd, p)));
+  const verifyFile = join(cwd, RUN_DIR, 'verify.json');
+  const commands = existsSync(verifyFile) ? (JSON.parse(readFileSync(verifyFile, 'utf8')) as string[]) : [];
+  if (tests.length === 0 || commands.length === 0) return judgeHidden([], rejected, [], null);
+  for (const t of tests) {
+    mkdirSync(dirname(join(cwd, t.path)), { recursive: true });
+    writeFileSync(join(cwd, t.path), t.content);
+  }
+  const withTests = runVerify(commands, cwd, 10 * 60 * 1000);
+  for (const t of tests) rmSync(join(cwd, t.path), { force: true });
+  // 落ちたら、隠しテストなしでも落ちるかを確かめる (隠しテストのせいかを分ける)
+  const without = withTests.every((v) => v.exit === 0) ? null : runVerify(commands, cwd, 10 * 60 * 1000);
+  return judgeHidden(tests, rejected, withTests, without);
 }
 
 // ---- publish (レビューを書く) ----
@@ -121,8 +177,20 @@ export function decideNext(o: { entry: string; mode: 'factory' | 'human'; result
 export async function publish(
   e: Env,
   gh: GitHub,
-  p: { entry: string; reviewJson: string; round: number; mode: 'factory' | 'human'; headSha: string; diff: string; runUrl: string; why: string },
-): Promise<Next | null> {
+  p: {
+    entry: string;
+    reviewJson: string;
+    round: number;
+    mode: 'factory' | 'human';
+    headSha: string;
+    diff: string;
+    runUrl: string;
+    why: string;
+    hidden?: HiddenRun | null;
+    model?: string;
+    risk?: string;
+  },
+): Promise<{ next: Next; result: ReviewResult } | null> {
   const log = p.runUrl ? ` ログ: ${p.runUrl}` : '';
   // ラベルは外しておく (次に付けたときにまた動くように)
   await gh.removeLabel(e.number, p.entry === 'review-only' ? e.config.labels.reviewOnly : e.config.labels.review);
@@ -138,6 +206,10 @@ export async function publish(
     await gh.comment(e.number, `glaictory: レビュー役の出力を読めなかった (${clean(String(err instanceof Error ? err.message : err), 300)})。${log}`);
     throw err;
   }
+  // 隠しテストが落ちたら must の指摘を足す。レビュー役のモデルと隠しテストの結果は要約の後ろに書く
+  result = { summary: result.summary, findings: [...result.findings, ...hiddenFindings(p.hidden ?? { status: 'skipped', tests: [], rejected: [], verify: [] })] };
+  const notes = [p.model ? `レビュー役: ${p.model} (${p.risk ?? ''})。` : '', hiddenNote(p.hidden ?? null)].filter(Boolean).join(' ');
+  if (notes) result = { ...result, summary: `${result.summary} ${notes}` };
   const next = decideNext({ entry: p.entry, mode: p.mode, result, round: p.round, maxRounds: e.config.limits.reviewRounds });
   const r = renderReview(result, { round: p.round, maxRounds: e.config.limits.reviewRounds, lines: diffRightLines(p.diff), next });
   // 人の PR で直すべき指摘がなければ承認する。工場の PR は自分では承認できないので、チェック (glaictory/review) で示す
@@ -169,7 +241,7 @@ export async function publish(
       await gh.addLabels(issue, [NEEDS_YOU]);
     }
   }
-  return next;
+  return { next, result };
 }
 
 // 工場の PR に付けるチェック (glaictory/review) の状態
@@ -358,6 +430,15 @@ export async function fixPublish(
 
 async function main(): Promise<void> {
   const cmd = process.argv[2];
+  if (cmd === 'hidden-run') {
+    // GitHub には触らない (トークンも要らない)。結果はファイルに置き、review-write が読む
+    const r = hiddenRun(process.env.REVIEW_JSON ?? '', process.cwd());
+    mkdirSync(RUN_DIR, { recursive: true });
+    writeFileSync(join(RUN_DIR, 'hidden-result.json'), JSON.stringify(r));
+    console.log(`隠しテスト: ${r.status} (${r.tests.length} 個${r.rejected.length > 0 ? `、はじいた ${r.rejected.length} 個` : ''})`);
+    for (const v of r.verify) console.log(`  ${v.exit === 0 ? 'ok' : 'NG'} ${v.command} (${v.seconds} 秒)`);
+    return;
+  }
   const e = env();
   const gh = new GitHub(e.token, e.repo);
   const runUrl = process.env.RUN_URL ?? '';
@@ -369,14 +450,24 @@ async function main(): Promise<void> {
     setOutput(e.output, 'mode', r.mode);
     setOutput(e.output, 'head_sha', r.headSha);
     setOutput(e.output, 'head_ref', r.headRef);
+    setOutput(e.output, 'model', r.model);
+    setOutput(e.output, 'risk', r.risk);
+    setOutput(e.output, 'hidden', String(r.hidden));
     if (r.proceed) {
       setOutput(e.output, 'prompt', readFileSync(join(ROOT, 'prompts', 'review.md'), 'utf8'));
-      setOutput(e.output, 'claude_args', claudeArgs(e.config));
+      setOutput(e.output, 'claude_args', claudeArgs(e.config, r.model));
     }
-    console.log(r.proceed ? `レビューする (${r.round} 周目, ${r.mode})` : `止める: ${r.reason}`);
+    console.log(r.proceed ? `レビューする (${r.round} 周目, ${r.mode}, ${r.model}: ${r.risk}${r.hidden ? '、隠しテストあり' : ''})` : `止める: ${r.reason}`);
   } else if (cmd === 'publish') {
     const diffFile = process.env.DIFF_FILE ?? '';
-    const next = await publish(e, gh, {
+    const hiddenFile = process.env.HIDDEN_FILE ?? '';
+    let hidden: HiddenRun | null = null;
+    try {
+      hidden = hiddenFile && existsSync(hiddenFile) ? (JSON.parse(readFileSync(hiddenFile, 'utf8')) as HiddenRun) : null;
+    } catch {
+      hidden = null;
+    }
+    const out = await publish(e, gh, {
       entry: process.env.ENTRY ?? 'review',
       reviewJson: process.env.REVIEW_JSON ?? '',
       round: Number(process.env.ROUND ?? '1'),
@@ -385,9 +476,14 @@ async function main(): Promise<void> {
       diff: diffFile && existsSync(diffFile) ? readFileSync(diffFile, 'utf8') : '',
       runUrl,
       why: process.env.CLAUDE_ERROR ?? '',
+      hidden,
+      model: process.env.REVIEW_MODEL ?? '',
+      risk: process.env.REVIEW_RISK ?? '',
     });
-    setOutput(e.output, 'next', next ?? '');
-    console.log(`次: ${next}`);
+    setOutput(e.output, 'next', out?.next ?? '');
+    // 直し役と返信には、隠しテストの指摘も入れた結果を渡す (指摘の番号をそろえる)
+    if (out) setOutput(e.output, 'review', JSON.stringify(out.result));
+    console.log(`次: ${out?.next}`);
   } else if (cmd === 'fix-prepare') {
     const r = await fixPrepare(e, gh, process.env.REVIEW_JSON ?? '');
     setOutput(e.output, 'proceed', String(r.proceed));
