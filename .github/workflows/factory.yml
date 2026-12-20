@@ -162,38 +162,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DESIGN_JSON: ${{ needs.design.outputs.design }}
         run: node src/cli-design.ts mermaid
-      # mermaid-cli と日本語フォントは毎回入れると 30 秒以上かかるので、Actions のキャッシュに置く。
-      # キーに版を入れてあるので、版を変えるときはキーも変える
-      - name: mermaid-cli と日本語フォントのキャッシュを戻す
-        id: mmdc-cache
+      - name: 図を SVG にする (mermaid-cli、ランナーの Chrome を使う)
         if: steps.mmd.outputs.has_mermaid == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/glaictory-mmdc
-            ~/.local/share/fonts/glaictory
-          key: glaictory-mmdc-12.2.0-noto-cjk-v1-${{ runner.os }}-${{ runner.arch }}
-      - name: mermaid-cli と日本語フォントを入れる (キャッシュがないときだけ)
-        if: steps.mmd.outputs.has_mermaid == 'true' && steps.mmdc-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         env:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
         run: |
-          # 途中で失敗したら消す。壊れたものをキャッシュに保存しないため (パスがなければ保存されない)
-          trap 'rm -rf ~/.cache/glaictory-mmdc ~/.local/share/fonts/glaictory' ERR
-          npm install -q --no-audit --no-fund --prefix ~/.cache/glaictory-mmdc @mermaid-js/mermaid-cli@12.2.0
-          mkdir -p ~/.local/share/fonts/glaictory
-          if ! fc-list :lang=ja | grep -q .; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk >/dev/null
-            cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc ~/.local/share/fonts/glaictory/
-          fi
-      - name: 図を SVG にする (mermaid-cli、ランナーの Chrome を使う)
-        if: steps.mmd.outputs.has_mermaid == 'true'
-        continue-on-error: true
-        run: |
-          fc-cache -f ~/.local/share/fonts >/dev/null 2>&1 || true
+          fc-list :lang=ja | grep -q . || { sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk >/dev/null; }
           echo '{"executablePath":"/usr/bin/google-chrome","args":["--no-sandbox"]}' > "$RUNNER_TEMP/puppeteer.json"
-          ~/.cache/glaictory-mmdc/node_modules/.bin/mmdc -q -p "$RUNNER_TEMP/puppeteer.json" -b white \
+          npx -y @mermaid-js/mermaid-cli@12.2.0 -q -p "$RUNNER_TEMP/puppeteer.json" -b white \
             -i .glaictory-out/design.mmd -o .glaictory-out/design.svg
       - name: 設計ページを作る
         id: page
