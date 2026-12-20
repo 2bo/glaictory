@@ -1,7 +1,7 @@
 // GitHub App を manifest で登録し、その鍵を各リポジトリの secret に入れる。
 // 秘密鍵は ~/.config/glaictory/app.pem (0600) にだけ置き、画面にもログにも出さない。
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createSign, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -128,4 +128,27 @@ export function setAppSecrets(repo: string): void {
     input: readFileSync(APP_PEM),
     stdio: ['pipe', 'ignore', 'inherit'],
   });
+}
+
+// App として名乗る 10 分の JWT (RS256)。鍵は手元の app.pem から読み、外には出さない。
+export function appJwt(now = Math.floor(Date.now() / 1000)): string {
+  const app = readApp();
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const body = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({ iat: now - 60, exp: now + 540, iss: app.client_id })}`;
+  const sig = createSign('RSA-SHA256').update(body).sign(readFileSync(APP_PEM)).toString('base64url');
+  return `${body}.${sig}`;
+}
+
+// App がそのリポジトリに入っているか。分からないとき (App がない・通信の失敗) は null
+export async function appInstalledOn(repo: string): Promise<boolean | null> {
+  if (!existsSync(APP_JSON) || !existsSync(APP_PEM)) return null;
+  try {
+    const r = await fetch(`https://api.github.com/repos/${repo}/installation`, {
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${appJwt()}`, 'x-github-api-version': '2022-11-28' },
+    });
+    if (r.status === 404) return false;
+    return r.ok ? true : null;
+  } catch {
+    return null;
+  }
 }

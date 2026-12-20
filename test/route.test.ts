@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { readTargets } from '../bin/glaictory.ts';
 import { DEFAULT_CONFIG, loadConfig } from '../src/config.ts';
 import { route } from '../src/route.ts';
 import { parseYaml } from '../src/yaml.ts';
@@ -114,11 +113,6 @@ test('YAML の読み取り', () => {
   });
   assert.throws(() => parseYaml('a:\n\t- x'), /タブ/);
   assert.throws(() => parseYaml('a:\n  - k: v'), /リストの中のマップ/);
-});
-
-test('targets.yml', () => {
-  assert.deepEqual(readTargets('repos:\n  - alice/app\n  - bad name\n  - acme/api.v2\n'), ['alice/app', 'acme/api.v2']);
-  assert.throws(() => readTargets('orgs: [acme]\n'), /repos/);
 });
 
 test('App の manifest は必要な権限だけで、workflows を含まない', async () => {

@@ -16,7 +16,7 @@ GitHub の issue / PR にラベルを付けると、Claude Code が設計・実�
 | P1 | 設計: issue に設計カードと図を書き、人の承認を待つ | 済 |
 | P2 | 実装とレビュー | 済 |
 | P3 | リスク判定と自動マージ (最初は記録だけ) | 済 (観察モード) |
-| P4 | 複数の org | 未着手 |
+| P4 | 複数リポジトリへの一括導入とダッシュボード (済)、複数の org (未着手) | 一部済 |
 | P5 | レビュー内容の学習 | **ここ** |
 
 P1 で動くのは設計だけです。issue に `glaictory` を付けると、Claude (設計役) がコードを読んで工場カードを書き、`glaictory:needs-you` を付けて返事を待ちます。
@@ -89,26 +89,42 @@ P1 で動くのは設計だけです。issue に `glaictory` を付けると、C
 ```sh
 git clone git@github.com:2bo/glaictory.git && cd glaictory
 node bin/glaictory.ts app                                    # GitHub App を登録 (最初の 1 回だけ)
-node bin/glaictory.ts secrets --repo owner/name              # App の Client ID と鍵を secret に入れる
-gh secret set CLAUDE_CODE_OAUTH_TOKEN -R owner/name          # claude setup-token の値を貼る
 node bin/glaictory.ts install --repo owner/name --dry-run   # 何をするかだけ見る
-node bin/glaictory.ts install --repo owner/name             # ラベルを作り、PR を出す
-node bin/glaictory.ts doctor  --repo owner/name             # secret などの確認
+node bin/glaictory.ts install --repo owner/name             # ラベル・secret を入れ、PR を出す
+node bin/glaictory.ts doctor  --repo owner/name             # secret・App・CI などの確認
 ```
+
+`install` は足りない secret も入れます。App の Client ID と鍵は手元の `~/.config/glaictory/app.pem` から入れ、Claude の OAuth トークン (`claude setup-token` の値) は最初に 1 回だけ聞きます (画面には出しません)。トークンを作り直したら `node bin/glaictory.ts token` で全部の対象を入れ替えます。
+
+### 対象の選び方
 
 `--repo` を省くと `~/.config/glaictory/targets.yml` を読みます。対象のリポジトリ名は手元にだけ置きます。
 
 ```yaml
-repos:
-  - owner/app
-  - owner/api
+owners:                       # 持ち主ごとに名前のパターンで選ぶ (* だけ使える)
+  2bo:
+    repos: ["*"]
+    exclude: [notes, "old-*"]
+repos:                        # 1 つずつ書いてもよい
+  - someone/app
 ```
+
+アーカイブ済みとフォークはパターンでは選びません。`node bin/glaictory.ts targets` で、実際に選ばれるリポジトリを確かめられます。
 
 `install` がすること:
 
-1. 工場のラベルを作る (あれば色と説明を更新)
-2. `.github/workflows/glaictory.yml` (呼び出し) と `.glaictory/config.yml` (設定、既にあれば触らない) を足す PR を出す
-3. secret の不足、org のリポジトリ、非公開リポジトリについて注意を出す
+1. 自分以外に書き込める人がいるリポジトリには入れない (Pro のトークンを抜き出せてしまうため)
+2. 工場のラベルを作る (あれば色と説明を更新)
+3. `.github/workflows/glaictory.yml` (呼び出し) と `.glaictory/config.yml` (設定、既にあれば触らない) を足す PR を出す。判定役を起こす CI の名前は、そのリポジトリのワークフロー (CI / test / check / lint / build を含む名前) から入れる
+4. 足りない secret を入れる
+5. App が入っていない、CI がない、org のリポジトリ、非公開リポジトリについて注意を出す
+6. targets.yml から読んだときは、対象から外れたリポジトリに呼び出しワークフローを消す PR を出す (`.glaictory/`・ラベル・secret は残す)。入れたリポジトリの一覧を `~/.config/glaictory/repos.json` に書く
+
+App をリポジトリに入れる操作だけは、GitHub の画面で行います (`doctor` が URL を出します)。
+
+### ダッシュボード
+
+Claude Code の mod (`/glaictory`) が横のペインに、監視するリポジトリ全部の工場の issue と PR を段階ごとに並べます。監視するのは `repos.json` と targets.yml の `repos:` に書いたリポジトリです。リポジトリが 2 つ以上あると、カードにリポジトリ名が付き、「あなた待ち」の数がリポジトリ別に出ます。
 
 ### GitHub App
 
